@@ -18,6 +18,7 @@
 #include "esp_lcd_io_i2c.h"
 #include "esp_lcd_panel_io.h"
 
+#include <atomic>
 #include <iostream>
 #include <string>
 #include <sstream>
@@ -98,6 +99,7 @@ private:
     void saveSystemSettingsJson(const json &config);
     void addDefaultMash();
     void start();
+    void togglePause();
     void loadSchedule();
     void recalculateScheduleAfterOverTime();
     void stop();
@@ -156,6 +158,8 @@ private:
     // execution
     bool run = false;
     bool controlRun = false;   // true when a program is running
+    std::atomic<bool> schedulePaused{false};
+    system_clock::time_point pauseStartedAt;
     bool boilRun = false;      // true when a boil schedule  is running
     bool skipTempLoop = false; // When we are changing temp settings we temporarily need to skip our temp loop
     BoostStatus boostStatus;   // Status of boost

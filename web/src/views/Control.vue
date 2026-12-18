@@ -121,6 +121,10 @@ const speakMessage = async (message: string) => {
 };
 
 const showNotificaton = async (notification: INotification, alert: boolean) => {
+  if (status.value === "PAUSED") {
+    return;
+  }
+
   // Currently in overtime don't need to show, updated notifications will come after overtime
   if (inOverTime.value) {
     return;
@@ -673,6 +677,10 @@ onBeforeUnmount(() => {
 });
 
 const displayStatus = computed(() => {
+  if (status.value === "PAUSED") {
+    return "PAUSED";
+  }
+
   let ds = status.value;
 
   if (inOverTime.value) {

@@ -339,6 +339,7 @@ json WiFiConnect::GetSettingsJson()
     jWifiSettings["password"] = this->password;
     jWifiSettings["enableAP"] = this->enableAP;
     jWifiSettings["maxPower"] = this->maxWifiPower;
+    jWifiSettings["hostname"] = this->Hostname;
 
     return jWifiSettings;
 }
@@ -363,6 +364,11 @@ void WiFiConnect::SaveSettingsJson(json config)
     if (!config["maxPower"].is_null() && config["maxPower"].is_number())
     {
         this->maxWifiPower = config["maxPower"];
+    }
+
+    if (!config["hostname"].is_null() && config["hostname"].is_string())
+    {
+        this->Hostname = config["hostname"];
     }
 
     this->saveSettings();

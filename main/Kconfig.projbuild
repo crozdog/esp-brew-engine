@@ -99,12 +99,12 @@ menu "BrewEngine Config"
             The internal pull-up is enabled. Set to 0 to disable.
 
     config NEXT_SCHEDULE_BUTTON
-        int "Next Mash Schedule Button Pin"
+        int "Pause/Resume Button Pin"
         range 0 33
         default 26
         help
-            Active-low button input used to select the next mash schedule while
-            idle. The internal pull-up is enabled. Set to 0 to disable.
+            Active-low button input used to pause and resume the running schedule.
+            The internal pull-up is enabled. Set to 0 to disable.
 
      config BUZZER
         int "Buzzer Pin"

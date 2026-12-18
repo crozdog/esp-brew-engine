@@ -6,6 +6,7 @@ export interface IMashStep {
   time: number;
   extendStepTimeIfNeeded: boolean;
   allowBoost: boolean;
+  boil: boolean;
 }
 
 export const defaultMashStep: IMashStep = {
@@ -16,4 +17,5 @@ export const defaultMashStep: IMashStep = {
   time: 0,
   extendStepTimeIfNeeded: true,
   allowBoost: false,
+  boil: false,
 };

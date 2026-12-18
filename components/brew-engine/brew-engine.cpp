@@ -234,7 +234,14 @@ void BrewEngine::displayLoop(void *arg)
 		char scale = instance->temperatureScale == Fahrenheit ? 'F' : 'C';
 		float current = std::isfinite(instance->temperature) ? instance->temperature : 0.0f;
 		float target = std::isfinite(instance->targetTemperature) ? instance->targetTemperature : 0.0f;
-		snprintf(oneLine, sizeof(oneLine), "%-7.7s   Set %3.1f%c", instance->controlRun ? "Running" : "Stopped", target, /*(char)0xDF,*/ scale);
+		if (instance->schedulePaused)
+		{
+			snprintf(oneLine, sizeof(oneLine), "PAUSED");
+		}
+		else
+		{
+			snprintf(oneLine, sizeof(oneLine), "%-7.7s   Set %3.1f%c", instance->controlRun ? "Running" : "Stopped", target, /*(char)0xDF,*/ scale);
+		}
 		snprintf(twoLine, sizeof(twoLine), "Out:%4u%% Act %3.1f%c", (unsigned int)instance->pidOutput, current, /*(char)0xDF,*/ scale);
 		snprintf(threeLine, sizeof(threeLine), "Stir: %-14.14s", instance->stirStatusText.c_str());
 		snprintf(fourLine, sizeof(fourLine), "Schd: %-14.14s", instance->selectedMashScheduleName.c_str());
@@ -265,7 +272,7 @@ void BrewEngine::initButtons()
 	if (this->nextScheduleButton_PIN > GPIO_NUM_0 &&
 		(this->nextScheduleButton_PIN == this->stirButton_PIN || this->nextScheduleButton_PIN == this->scheduleButton_PIN))
 	{
-		ESP_LOGE(TAG, "Next-schedule button duplicates another button on GPIO%d; disabling it",
+		ESP_LOGE(TAG, "Pause/resume button duplicates another button on GPIO%d; disabling it",
 			this->nextScheduleButton_PIN);
 		this->nextScheduleButton_PIN = GPIO_NUM_NC;
 	}
@@ -286,7 +293,7 @@ void BrewEngine::initButtons()
 
 	addButton(this->stirButton_PIN, "Stir");
 	addButton(this->scheduleButton_PIN, "Schedule");
-	addButton(this->nextScheduleButton_PIN, "Next-schedule");
+	addButton(this->nextScheduleButton_PIN, "Pause/resume");
 	if (pinMask == 0)
 	{
 		ESP_LOGI(TAG, "Button inputs are disabled");
@@ -306,7 +313,7 @@ void BrewEngine::initButtons()
 		return;
 	}
 
-	ESP_LOGI(TAG, "Button inputs initialized (stir GPIO%d, schedule GPIO%d, next schedule GPIO%d)",
+	ESP_LOGI(TAG, "Button inputs initialized (stir GPIO%d, schedule GPIO%d, pause/resume GPIO%d)",
 		this->stirButton_PIN, this->scheduleButton_PIN, this->nextScheduleButton_PIN);
 	xTaskCreate(&this->buttonLoop, "button_task", 4096, this, 4, NULL);
 }
@@ -324,7 +331,7 @@ void BrewEngine::buttonLoop(void *arg)
 
 	ButtonState stirButton = {instance->stirButton_PIN};
 	ButtonState scheduleButton = {instance->scheduleButton_PIN};
-	ButtonState nextScheduleButton = {instance->nextScheduleButton_PIN};
+	ButtonState pauseResumeButton = {instance->nextScheduleButton_PIN};
 
 	auto pressed = [](ButtonState &button)
 	{
@@ -394,25 +401,15 @@ void BrewEngine::buttonLoop(void *arg)
 			}
 		}
 
-		if (pressed(nextScheduleButton))
+		if (pressed(pauseResumeButton))
 		{
 			if (instance->controlRun)
 			{
-				ESP_LOGW(TAG, "Schedule is running; ignoring next-schedule button");
-			}
-			else if (instance->mashSchedules.empty())
-			{
-				ESP_LOGW(TAG, "No mash schedules are available; ignoring next-schedule button");
+				instance->togglePause();
 			}
 			else
 			{
-				auto schedule = instance->mashSchedules.find(instance->selectedMashScheduleName);
-				if (schedule == instance->mashSchedules.end() || ++schedule == instance->mashSchedules.end())
-				{
-					schedule = instance->mashSchedules.begin();
-				}
-				instance->selectedMashScheduleName = schedule->first;
-				ESP_LOGI(TAG, "Selected mash schedule: %s", instance->selectedMashScheduleName.c_str());
+				ESP_LOGW(TAG, "No running schedule; ignoring pause/resume button");
 			}
 		}
 
@@ -619,7 +616,7 @@ void BrewEngine::setMashSchedule(const json &jSchedule)
 		auto jStep = el.value();
 
 		auto newStep = new MashStep();
-		newStep->from_json(jStep);
+		newStep->from_json(jStep, newMash->boil);
 		newMash->steps.push_back(newStep);
 	}
 
@@ -820,6 +817,7 @@ void BrewEngine::addDefaultMash()
 	boil_s1->stepTime = 0;
 	boil_s1->extendStepTimeIfNeeded = true;
 	boil_s1->time = 70;
+	boil_s1->boil = true;
 	boil->steps.push_back(boil_s1);
 
 	auto boil_n1 = new Notification();
@@ -1234,6 +1232,7 @@ void BrewEngine::start()
 	if (!this->controlRun)
 	{
 		this->controlRun = true;
+		this->schedulePaused = false;
 		this->inOverTime = false;
 		this->boostStatus = Off;
 		this->overrideTargetTemperature = std::nullopt;
@@ -1295,7 +1294,7 @@ void BrewEngine::loadSchedule()
 	this->executionSteps.clear();
 
 	this->currentExecutionStep = 0;
-	this->boilRun = schedule->boil;
+	this->boilRun = schedule->steps.empty() ? schedule->boil : schedule->steps.front()->boil;
 	int stepIndex = 0;
 
 	float prevTemp = this->temperature;
@@ -1304,6 +1303,7 @@ void BrewEngine::loadSchedule()
 	execStep0->time = prevTime;
 	execStep0->temperature = prevTemp;
 	execStep0->extendIfNeeded = false;
+	execStep0->boil = schedule->boil;
 	this->executionSteps.insert(std::make_pair(stepIndex, execStep0));
 
 	string iso_string = this->to_iso_8601(prevTime);
@@ -1366,6 +1366,7 @@ void BrewEngine::loadSchedule()
 				execStep->time = executionStepTime;
 				execStep->temperature = subStepTemp;
 				execStep->extendIfNeeded = false;
+				execStep->boil = step->boil;
 
 				if (step->allowBoost && this->boostModeUntil > 0)
 				{
@@ -1412,6 +1413,7 @@ void BrewEngine::loadSchedule()
 			execStep->time = stepEndTime;
 			execStep->temperature = (float)step->temperature;
 			execStep->extendIfNeeded = step->extendStepTimeIfNeeded;
+			execStep->boil = step->boil;
 
 			this->executionSteps.insert(std::make_pair(stepIndex, execStep));
 
@@ -1433,6 +1435,7 @@ void BrewEngine::loadSchedule()
 		holdStep->time = holdEndTime;
 		holdStep->temperature = (float)step->temperature;
 		holdStep->extendIfNeeded = false;
+		holdStep->boil = step->boil;
 
 		this->executionSteps.insert(std::make_pair(stepIndex, holdStep));
 		stepIndex++;
@@ -1522,10 +1525,83 @@ void BrewEngine::recalculateScheduleAfterOverTime()
 
 void BrewEngine::stop()
 {
+	if (this->schedulePaused && this->stirRun)
+	{
+		this->stopStir();
+	}
+	this->schedulePaused = false;
 	this->controlRun = false;
 	this->boostStatus = Off;
 	this->inOverTime = false;
 	this->statusText = "Idle";
+}
+
+void BrewEngine::togglePause()
+{
+	if (!this->controlRun || this->executionSteps.empty())
+	{
+		ESP_LOGW(TAG, "No running schedule; ignoring pause/resume request");
+		return;
+	}
+
+	if (!this->schedulePaused)
+	{
+		this->schedulePaused = true;
+		this->pauseStartedAt = std::chrono::system_clock::now();
+		this->statusText = "PAUSED";
+		this->pidOutput = 0;
+		this->resetPitTime = true;
+
+		for (auto &heater : this->heaters)
+		{
+			heater->burn = false;
+			heater->burnTime = 0;
+			gpio_set_level(heater->pinNr, this->gpioLow);
+		}
+
+		if (this->stir_PIN)
+		{
+			gpio_set_level(this->stir_PIN, this->gpioLow);
+		}
+		if (this->stirRun)
+		{
+			this->stirStatusText = "PAUSED";
+		}
+
+		ESP_LOGI(TAG, "Schedule paused");
+		return;
+	}
+
+	auto resumedAt = std::chrono::system_clock::now();
+	auto pauseDuration = resumedAt - this->pauseStartedAt;
+	for (auto &[stepIndex, step] : this->executionSteps)
+	{
+		if (stepIndex >= this->currentMashStep)
+		{
+			step->time += pauseDuration;
+		}
+	}
+	for (auto &notification : this->notifications)
+	{
+		if (!notification->done)
+		{
+			notification->timePoint += pauseDuration;
+		}
+	}
+	if (this->stirRun)
+	{
+		auto stirPauseStartedAt = this->stirStartCycle > this->pauseStartedAt
+			? this->stirStartCycle
+			: this->pauseStartedAt;
+		this->stirStartCycle += resumedAt - stirPauseStartedAt;
+		this->stirStatusText = "Running";
+	}
+
+	this->schedulePaused = false;
+	this->statusText = "Running";
+	this->resetPitTime = true;
+	this->runningVersion++;
+	ESP_LOGI(TAG, "Schedule resumed");
 }
 
 void BrewEngine::startStir(const json &stirConfig)
@@ -1583,10 +1659,17 @@ void BrewEngine::stirLoop(void *arg)
 
 	while (instance->run && instance->stirRun)
 	{
+		if (instance->schedulePaused)
+		{
+			gpio_set_level(instance->stir_PIN, instance->gpioLow);
+			vTaskDelay(pdMS_TO_TICKS(1000));
+			continue;
+		}
+
 		if (instance->stirIntervalStart == 0 && instance->stirIntervalStop == instance->stirTimeSpan)
 		{
 			// always on, just set high and wait for end
-			gpio_set_level(instance->stir_PIN, instance->gpioHigh);
+			gpio_set_level(instance->stir_PIN, instance->schedulePaused ? instance->gpioLow : instance->gpioHigh);
 		}
 		else
 		{
@@ -1599,7 +1682,7 @@ void BrewEngine::stirLoop(void *arg)
 
 			if (now >= startStirTime && now <= stopStirTime)
 			{
-				gpio_set_level(instance->stir_PIN, instance->gpioHigh);
+				gpio_set_level(instance->stir_PIN, instance->schedulePaused ? instance->gpioLow : instance->gpioHigh);
 			}
 			else
 			{
@@ -1791,6 +1874,7 @@ void BrewEngine::pidLoop(void *arg)
 	pid.setMin(0);
 	pid.setMax(100);
 	pid.debug = false;
+	bool pidProfileIsBoil = instance->boilRun;
 
 	uint totalWattage = 0;
 
@@ -1816,6 +1900,48 @@ void BrewEngine::pidLoop(void *arg)
 
 	while (instance->run && instance->controlRun)
 	{
+		if (instance->schedulePaused)
+		{
+			instance->pidOutput = 0;
+			for (auto &heater : instance->heaters)
+			{
+				heater->burn = false;
+				heater->burnTime = 0;
+			}
+			vTaskDelay(pdMS_TO_TICKS(1000));
+			continue;
+		}
+
+		if (instance->boilRun != pidProfileIsBoil)
+		{
+			pidProfileIsBoil = instance->boilRun;
+			if (pidProfileIsBoil)
+			{
+				pid = PIDController(instance->boilkP, instance->boilkI, instance->boilkD);
+			}
+			else
+			{
+				pid = PIDController(instance->mashkP, instance->mashkI, instance->mashkD);
+			}
+			pid.setMin(0);
+			pid.setMax(100);
+			pid.debug = false;
+
+			totalWattage = 0;
+			for (auto &heater : instance->heaters)
+			{
+				heater->enabled = (pidProfileIsBoil && heater->useForBoil) || (!pidProfileIsBoil && heater->useForMash);
+				if (heater->enabled)
+				{
+					totalWattage += heater->watt;
+				}
+				else
+				{
+					heater->burn = false;
+				}
+			}
+		}
+
 		// Output is %
 		int outputPercent = (int)pid.getOutput((double)instance->temperature, (double)instance->targetTemperature);
 		instance->pidOutput = outputPercent;
@@ -1883,6 +2009,16 @@ void BrewEngine::pidLoop(void *arg)
 			{
 				break;
 			}
+			if (instance->schedulePaused)
+			{
+				instance->pidOutput = 0;
+				for (auto &heater : instance->heaters)
+				{
+					heater->burn = false;
+					heater->burnTime = 0;
+				}
+				break;
+			}
 
 			for (auto &heater : instance->heaters)
 			{
@@ -1948,7 +2084,7 @@ void BrewEngine::outputLoop(void *arg)
 
 		for (auto const &heater : instance->heaters)
 		{
-			if (heater->burn)
+			if (!instance->schedulePaused && heater->burn)
 			{
 				ESP_LOGD(TAG, "Output %s: On", heater->name.c_str());
 				gpio_set_level(heater->pinNr, instance->gpioHigh);
@@ -1983,6 +2119,11 @@ void BrewEngine::controlLoop(void *arg)
 
 	while (instance->run && instance->controlRun)
 	{
+		if (instance->schedulePaused)
+		{
+			vTaskDelay(pdMS_TO_TICKS(100));
+			continue;
+		}
 
 		system_clock::time_point now = std::chrono::system_clock::now();
 
@@ -1991,6 +2132,7 @@ void BrewEngine::controlLoop(void *arg)
 			int nextStepIndex = instance->currentMashStep;
 
 			auto nextStep = instance->executionSteps.at(nextStepIndex);
+			instance->boilRun = nextStep->boil;
 
 			system_clock::time_point nextAction = nextStep->time;
 

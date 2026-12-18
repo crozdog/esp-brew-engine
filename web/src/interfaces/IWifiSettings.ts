@@ -3,4 +3,5 @@ export interface IWifiSettings {
   password: string;
   enableAP: boolean;
   maxPower: number;
+  hostname?: string;
 }

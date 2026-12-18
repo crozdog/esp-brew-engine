@@ -79,7 +79,7 @@ public:
             auto jStep = el.value();
 
             auto step = new MashStep();
-            step->from_json(jStep);
+            step->from_json(jStep, this->boil);
             this->steps.push_back(step);
         }
 

@@ -97,6 +97,7 @@ const parseBeer = (beerToImport: Element) => {
         time: stepTime,
         extendStepTimeIfNeeded: true,
         allowBoost: allowBoost,
+        boil: false,
       };
       beer.mashSteps.push(mashStep);
 
@@ -205,6 +206,7 @@ const parseBeer = (beerToImport: Element) => {
     time: boilTime,
     extendStepTimeIfNeeded: true,
     allowBoost: true,
+    boil: true,
   };
   beer.boilSteps.push(boilStep);
 
@@ -560,7 +562,7 @@ const temporaryChanged = () => {
       </v-row>
       <v-row>
         <v-col cols="12">
-          <StepEditor v-model="importedBeer.mashSteps" :items-per-page="10" :allow-new="true" :label='t("import.mash_steps")' />
+          <StepEditor v-model="importedBeer.mashSteps" :items-per-page="10" :allow-new="true" :default-boil="false" :label='t("import.mash_steps")' />
         </v-col>
       </v-row>
       <v-row>
@@ -570,7 +572,7 @@ const temporaryChanged = () => {
       </v-row>
       <v-row>
         <v-col cols="12">
-          <StepEditor v-model="importedBeer.boilSteps" :items-per-page="10" :allow-new="true" :label='t("import.boil_steps")' />
+          <StepEditor v-model="importedBeer.boilSteps" :items-per-page="10" :allow-new="true" :default-boil="true" :label='t("import.boil_steps")' />
         </v-col>
       </v-row>
       <v-row>

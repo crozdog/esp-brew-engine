@@ -12,6 +12,7 @@ const props = defineProps({
   label: { type: String, required: false, default: "Steps" },
   itemsPerPage: { type: Number, required: false, default: 50 },
   allowNew: { type: Boolean, required: false, default: true },
+  defaultBoil: { type: Boolean, required: false, default: false },
 });
 
 // steps as 2-way data with v-model
@@ -41,6 +42,7 @@ const tableStepsHeaders = ref<Array<any>>([
   { title: t("stepEditor.step_time"), key: "stepTime", align: "end" },
   { title: t("stepEditor.extend_step_time"), key: "extendStepTimeIfNeeded", align: "end" },
   { title: t("stepEditor.allow_boost"), key: "allowBoost", align: "end" },
+  { title: t("stepEditor.pid_profile"), key: "boil", align: "end" },
   { title: t("stepEditor.hold_time"), key: "time", align: "end" },
   { title: t("stepEditor.actions"), key: "actions", sortable: false },
 ]);
@@ -65,6 +67,7 @@ const editStep = async (item: IMashStep) => {
 
 const newStep = async () => {
   const step = { ...defaultMashStep };
+  step.boil = props.defaultBoil;
 
   // increment index if there are already steps, otherwise default 0 is ok
   if (steps.value.length > 0) {
@@ -130,6 +133,9 @@ const stepDeleteItemOk = async () => {
                   <v-checkbox v-model="editingStep.allowBoost" :label='t("stepEditor.allow_boost")' />
                 </v-row>
                 <v-row>
+                  <v-checkbox v-model="editingStep.boil" :label='t("stepEditor.use_boil_pid")' />
+                </v-row>
+                <v-row>
                   <v-text-field type="number" v-model.number="editingStep.time" :label='t("stepEditor.hold_time")' />
                 </v-row>
               </v-container>
@@ -165,6 +171,9 @@ const stepDeleteItemOk = async () => {
     </template>
     <template v-slot:[`item.allowBoost`]="{ item }">
       <v-checkbox-btn class="align-right justify-center" v-model="item.allowBoost" disabled />
+    </template>
+    <template v-slot:[`item.boil`]="{ item }">
+      {{ item.boil ? t("stepEditor.boil") : t("stepEditor.mash") }}
     </template>
 
   </v-data-table>

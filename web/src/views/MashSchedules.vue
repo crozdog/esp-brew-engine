@@ -40,7 +40,10 @@ watch(
       return;
     }
 
-    tableStepsData.value = [...selectedMashSchedule.value.steps];
+    tableStepsData.value = selectedMashSchedule.value.steps.map((step) => ({
+      ...step,
+      boil: step.boil ?? selectedMashSchedule.value!.boil,
+    }));
   },
 );
 
@@ -133,7 +136,10 @@ const deleteSchedule = async () => {
           <v-text-field v-model="currentName" :label='t("mashSchedules.name")' />
         </v-col>
         <v-col cols="12" md="3">
-          <v-switch v-model="currentBoil" :label='t("mashSchedules.is_boil")' color="red" />
+          <v-switch
+            v-model="currentBoil"
+            :label="`${t('mashSchedules.default_pid_profile')}: ${currentBoil ? t('stepEditor.boil') : t('stepEditor.mash')}`"
+            color="red" />
         </v-col>
         <v-col cols="12" md="3">
           <v-btn color="success" class="mt-4 mr-2" @click="saveSchedule"> {{ t('general.save') }} </v-btn>
@@ -142,7 +148,7 @@ const deleteSchedule = async () => {
       </v-row>
       <v-row>
         <v-col cols="12">
-          <StepEditor v-model="tableStepsData" :items-per-page="20" :allow-new="true" :label='t("mashSchedules.steps")' />
+          <StepEditor v-model="tableStepsData" :items-per-page="20" :allow-new="true" :default-boil="currentBoil" :label='t("mashSchedules.steps")' />
         </v-col>
       </v-row>
 

@@ -15,6 +15,7 @@ public:
     int time;
     bool extendStepTimeIfNeeded; // if true, we extend the step time untit we reach our temperatue
     bool allowBoost;             // if true, we allow boost mode for this step
+    bool boil = false;           // if true, use the boil PID profile and heaters
 
     json to_json()
     {
@@ -27,11 +28,12 @@ public:
         jStep["time"] = this->time;
         jStep["extendStepTimeIfNeeded"] = this->extendStepTimeIfNeeded;
         jStep["allowBoost"] = this->allowBoost;
+        jStep["boil"] = this->boil;
 
         return jStep;
     }
 
-    void from_json(const json &jsonData)
+    void from_json(const json &jsonData, bool defaultBoil = false)
     {
         this->index = jsonData["index"].get<int>();
         this->name = jsonData["name"].get<string>();
@@ -47,6 +49,15 @@ public:
         else
         {
             this->allowBoost = false;
+        }
+
+        if (jsonData.contains("boil") && jsonData["boil"].is_boolean())
+        {
+            this->boil = jsonData["boil"].get<bool>();
+        }
+        else
+        {
+            this->boil = defaultBoil;
         }
     }
 

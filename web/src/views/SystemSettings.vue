@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import ConfigurationBackup from "@/components/ConfigurationBackup.vue";
 import WebConn from "@/helpers/webConn";
 import { ISystemSettings } from "@/interfaces/ISystemSettings";
 import { mdiHelp } from "@mdi/js";
@@ -236,7 +237,7 @@ const scaleChanged = () => {
         </v-col>
         <v-col cols="12" md="3">
           <v-text-field type="number" min="0" max="33" v-model.number="systemSettings.nextScheduleButtonPin"
-            :label='t("systemSettings.next_schedule_button_pin")'>
+            :label='t("systemSettings.pause_resume_button_pin")'>
             <template v-slot:append>
               <v-tooltip :text='t("systemSettings.button_pin_tooltip")'>
                 <template v-slot:activator="{ props }">
@@ -355,5 +356,6 @@ const scaleChanged = () => {
         </v-col>
       </v-row>
     </v-form>
+    <ConfigurationBackup />
   </v-container>
 </template>
