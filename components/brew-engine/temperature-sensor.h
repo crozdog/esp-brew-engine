@@ -18,7 +18,7 @@ public:
     float compensateAbsolute;
     float compensateRelative;
     float lastTemp;
-    ds18b20_device_handle_t handle;
+    ds18b20_device_handle_t handle = nullptr;
 
     json to_json()
     {

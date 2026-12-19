@@ -1124,104 +1124,185 @@ void BrewEngine::initMqtt()
 	ESP_LOGI(TAG, "initMqtt: Done");
 }
 
-void BrewEngine::initOneWire()
+esp_err_t BrewEngine::initOneWire()
 {
 	ESP_LOGI(TAG, "initOneWire: Start");
 
-	onewire_bus_config_t bus_config;
+	onewire_bus_config_t bus_config = {};
 	bus_config.bus_gpio_num = this->oneWire_PIN;
 
-	onewire_bus_rmt_config_t rmt_config;
+	onewire_bus_rmt_config_t rmt_config = {};
 	rmt_config.max_rx_bytes = 10; // 1byte ROM command + 8byte ROM number + 1byte device command
 
-	ESP_ERROR_CHECK(onewire_new_bus_rmt(&bus_config, &rmt_config, &this->obh));
+	esp_err_t err = onewire_new_bus_rmt(&bus_config, &rmt_config, &this->obh);
+	if (err != ESP_OK)
+	{
+		this->obh = nullptr;
+		ESP_LOGE(TAG, "Could not initialize 1-Wire bus: %s", esp_err_to_name(err));
+		return err;
+	}
+
 	ESP_LOGI(TAG, "1-Wire bus installed on GPIO%d", this->oneWire_PIN);
 
 	ESP_LOGI(TAG, "initOneWire: Done");
+	return ESP_OK;
 }
 
 void BrewEngine::detectOnewireTemperatureSensors()
 {
-
 	// we need to temp stop our temp read loop while we change the sensor data
 	this->skipTempLoop = true;
 	vTaskDelay(pdMS_TO_TICKS(2000));
 
-	// sensors are already loaded via json settings, but we need to add handles and status
-	onewire_device_iter_handle_t iter = NULL;
-	esp_err_t search_result = ESP_OK;
+	if (!this->obh && this->initOneWire() != ESP_OK)
+	{
+		this->skipTempLoop = false;
+		vTaskDelay(pdMS_TO_TICKS(1000));
+		return;
+	}
 
-	// create 1-wire device iterator, which is used for device search
-	ESP_ERROR_CHECK(onewire_new_device_iter(this->obh, &iter));
+	// sensors are already loaded via json settings, but we need to add handles and status
+	onewire_device_iter_handle_t iter = nullptr;
+	esp_err_t search_result = onewire_new_device_iter(this->obh, &iter);
+	if (search_result != ESP_OK)
+	{
+		ESP_LOGE(TAG, "Could not create 1-Wire device iterator: %s", esp_err_to_name(search_result));
+		this->skipTempLoop = false;
+		return;
+	}
+
 	ESP_LOGI(TAG, "Device iterator created, start searching...");
 
-	int i = 0;
-	do
+	for (auto &sensorEntry : this->sensors)
 	{
-
-		onewire_device_t next_onewire_device = {};
-
-		search_result = onewire_device_iter_get_next(iter, &next_onewire_device);
-		if (search_result == ESP_OK)
-		{ // found a new device, let's check if we can upgrade it to a DS18B20
-			ds18b20_config_t ds_cfg = {};
-
-			ds18b20_device_handle_t newHandle;
-
-			if (ds18b20_new_device(&next_onewire_device, &ds_cfg, &newHandle) == ESP_OK)
-			{
-				uint64_t sensorId = next_onewire_device.address;
-
-				ESP_LOGI(TAG, "Found a DS18B20[%d], address: %016llX ID:%llu", i, sensorId, sensorId);
-				i++;
-
-				if (this->sensors.size() >= ONEWIRE_MAX_DS18B20)
-				{
-					ESP_LOGI(TAG, "Max DS18B20 number reached, stop searching...");
-					break;
-				}
-
-				std::map<uint64_t, TemperatureSensor *>::iterator it;
-				it = this->sensors.find(sensorId);
-
-				if (it == this->sensors.end())
-				{
-					ESP_LOGI(TAG, "New Sensor");
-
-					// doesn't exist yet, we need to add it
-					auto sensor = new TemperatureSensor();
-					sensor->id = sensorId;
-					sensor->name = to_string(sensorId);
-					sensor->color = "#ffffff";
-					sensor->useForControl = true;
-					sensor->show = true;
-					sensor->connected = true;
-					sensor->compensateAbsolute = 0;
-					sensor->compensateRelative = 1;
-					sensor->handle = newHandle;
-					this->sensors.insert_or_assign(sensor->id, sensor);
-				}
-				else
-				{
-					ESP_LOGI(TAG, "Existing Sensor");
-					// just set connected and handle
-					TemperatureSensor *sensor = it->second;
-					sensor->handle = newHandle;
-					sensor->connected = true;
-				}
-
-				// set resolution for all DS18B20s
-				ds18b20_set_resolution(newHandle, DS18B20_RESOLUTION_12B);
-			}
-			else
-			{
-				ESP_LOGI(TAG, "Found an unknown device, address: %016llX", next_onewire_device.address);
-			}
+		TemperatureSensor *sensor = sensorEntry.second;
+		if (sensor->handle)
+		{
+			ds18b20_del_device(sensor->handle);
+			sensor->handle = nullptr;
 		}
-	} while (search_result != ESP_ERR_NOT_FOUND);
+		sensor->connected = false;
+	}
+	this->currentTemperatures.clear();
 
-	ESP_ERROR_CHECK(onewire_del_device_iter(iter));
-	ESP_LOGI(TAG, "Searching done, %d DS18B20 device(s) found", this->sensors.size());
+	int found = 0;
+	bool resetBus = false;
+	while (true)
+	{
+		onewire_device_t next_onewire_device = {};
+		search_result = onewire_device_iter_get_next(iter, &next_onewire_device);
+
+		if (search_result == ESP_ERR_NOT_FOUND)
+		{
+			break;
+		}
+
+		if (search_result != ESP_OK)
+		{
+			ESP_LOGE(TAG, "1-Wire discovery failed: %s", esp_err_to_name(search_result));
+			resetBus = true;
+			break;
+		}
+
+		ds18b20_config_t ds_cfg = {};
+		ds18b20_device_handle_t newHandle = nullptr;
+		esp_err_t device_err = ds18b20_new_device(&next_onewire_device, &ds_cfg, &newHandle);
+		if (device_err == ESP_ERR_NOT_SUPPORTED)
+		{
+			ESP_LOGI(TAG, "Found an unknown device, address: %016llX", next_onewire_device.address);
+			continue;
+		}
+		if (device_err != ESP_OK)
+		{
+			ESP_LOGE(TAG, "Could not initialize 1-Wire device: %s", esp_err_to_name(device_err));
+			resetBus = true;
+			break;
+		}
+
+		if (found >= ONEWIRE_MAX_DS18B20)
+		{
+			ESP_LOGI(TAG, "Max DS18B20 number reached, stop searching...");
+			ds18b20_del_device(newHandle);
+			break;
+		}
+
+		uint64_t sensorId = next_onewire_device.address;
+		ESP_LOGI(TAG, "Found a DS18B20[%d], address: %016llX ID:%llu", found, sensorId, sensorId);
+		found++;
+
+		auto it = this->sensors.find(sensorId);
+		if (it == this->sensors.end())
+		{
+			ESP_LOGI(TAG, "New Sensor");
+
+			auto sensor = new TemperatureSensor();
+			sensor->id = sensorId;
+			sensor->name = to_string(sensorId);
+			sensor->color = "#ffffff";
+			sensor->useForControl = true;
+			sensor->show = true;
+			sensor->connected = true;
+			sensor->compensateAbsolute = 0;
+			sensor->compensateRelative = 1;
+			sensor->handle = newHandle;
+			this->sensors.insert_or_assign(sensor->id, sensor);
+		}
+		else
+		{
+			ESP_LOGI(TAG, "Existing Sensor");
+			TemperatureSensor *sensor = it->second;
+			if (sensor->handle)
+			{
+				ds18b20_del_device(sensor->handle);
+			}
+			sensor->handle = newHandle;
+			sensor->connected = true;
+		}
+
+		esp_err_t resolution_err = ds18b20_set_resolution(newHandle, DS18B20_RESOLUTION_12B);
+		if (resolution_err != ESP_OK)
+		{
+			ESP_LOGW(TAG, "Could not set DS18B20 resolution: %s", esp_err_to_name(resolution_err));
+		}
+	}
+
+	esp_err_t iterator_err = onewire_del_device_iter(iter);
+	if (iterator_err != ESP_OK)
+	{
+		ESP_LOGW(TAG, "Could not delete 1-Wire device iterator: %s", esp_err_to_name(iterator_err));
+	}
+
+	if (resetBus)
+	{
+		ESP_LOGW(TAG, "Recreating 1-Wire RMT bus after discovery failure");
+		for (auto &sensorEntry : this->sensors)
+		{
+			TemperatureSensor *sensor = sensorEntry.second;
+			if (sensor->handle)
+			{
+				ds18b20_del_device(sensor->handle);
+				sensor->handle = nullptr;
+			}
+			sensor->connected = false;
+		}
+		this->currentTemperatures.clear();
+
+		esp_err_t delete_err = onewire_bus_del(this->obh);
+		if (delete_err != ESP_OK)
+		{
+			ESP_LOGW(TAG, "Could not delete 1-Wire bus: %s", esp_err_to_name(delete_err));
+		}
+		this->obh = nullptr;
+		vTaskDelay(pdMS_TO_TICKS(1000));
+		this->initOneWire();
+	}
+
+	ESP_LOGI(TAG, "Searching done, %d DS18B20 device(s) found", found);
+	if (found == 0)
+	{
+		ESP_LOGI(TAG, "No DS18B20 probes found; retrying discovery can be done from Temperature Settings");
+		vTaskDelay(pdMS_TO_TICKS(1000));
+	}
 
 	this->skipTempLoop = false;
 }
@@ -1793,6 +1874,12 @@ void BrewEngine::readLoop(void *arg)
 			{
 				instance->currentTemperatures.insert_or_assign(key, sensor->lastTemp);
 			}
+		}
+
+		if (nrOfSensors == 0)
+		{
+			instance->temperature = 0;
+			continue;
 		}
 
 		float avg = sum / nrOfSensors;

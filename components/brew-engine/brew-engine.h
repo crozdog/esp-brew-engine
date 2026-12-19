@@ -84,7 +84,7 @@ private:
 
     void readTempSensorSettings();
     void detectOnewireTemperatureSensors();
-    void initOneWire();
+    esp_err_t initOneWire();
     void initMqtt();
     void initHeaters();
     void initDisplay();
@@ -218,7 +218,7 @@ private:
     system_clock::time_point stirStartCycle;
 
     // one wire
-    onewire_bus_handle_t obh;
+    onewire_bus_handle_t obh = nullptr;
     std::map<uint64_t, TemperatureSensor *> sensors; // map with sensor id and handle
 
 public:
