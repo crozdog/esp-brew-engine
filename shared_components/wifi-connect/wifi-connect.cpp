@@ -269,8 +269,13 @@ void WiFiConnect::wifi_init_softap(void)
 
 json WiFiConnect::Scan()
 {
-    uint16_t number = CONFIG_WIFI_PROV_SCAN_MAX_ENTRIES;
-    wifi_ap_record_t ap_info[CONFIG_WIFI_PROV_SCAN_MAX_ENTRIES];
+#ifdef CONFIG_WIFI_PROV_SCAN_MAX_ENTRIES
+    constexpr uint16_t maxScanEntries = CONFIG_WIFI_PROV_SCAN_MAX_ENTRIES;
+#else
+    constexpr uint16_t maxScanEntries = 16;
+#endif
+    uint16_t number = maxScanEntries;
+    wifi_ap_record_t ap_info[maxScanEntries];
     memset(ap_info, 0, sizeof(ap_info));
     uint16_t ap_count = 0;
 

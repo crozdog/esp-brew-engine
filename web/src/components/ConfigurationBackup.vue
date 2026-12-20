@@ -139,6 +139,8 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 		isNumber(systemSettings.stirButtonPin) &&
 		isNumber(systemSettings.scheduleButtonPin) &&
 		isNumber(systemSettings.nextScheduleButtonPin) &&
+		(systemSettings.advanceStepButtonPin === undefined ||
+			isNumber(systemSettings.advanceStepButtonPin)) &&
 		isNumber(systemSettings.buzzerPin) &&
 		isNumber(systemSettings.buzzerTime) &&
 		isBoolean(systemSettings.invertOutputs) &&
@@ -299,7 +301,10 @@ const restoreBackup = async () => {
 
 		const config = backup.configuration;
 		currentSection = t("configurationBackup.system_settings");
-		await request("SaveSystemSettings", config.systemSettings);
+		await request("SaveSystemSettings", {
+			...config.systemSettings,
+			advanceStepButtonPin: config.systemSettings.advanceStepButtonPin ?? 27,
+		});
 		currentSection = t("configurationBackup.wifi_settings");
 		await request("SaveWifiSettings", config.wifiSettings);
 		currentSection = t("configurationBackup.pid_settings");

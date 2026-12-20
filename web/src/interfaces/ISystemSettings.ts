@@ -9,6 +9,7 @@ export interface ISystemSettings {
   stirButtonPin: number;
   scheduleButtonPin: number;
   nextScheduleButtonPin: number;
+  advanceStepButtonPin: number;
   buzzerPin: number;
   buzzerTime: number;
   invertOutputs: boolean;

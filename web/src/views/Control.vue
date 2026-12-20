@@ -1,4 +1,5 @@
 <script lang="ts" setup>
+import BoostStatus from "@/enums/BoostStatus";
 import TemperatureScale from "@/enums/TemperatureScale";
 import WebConn from "@/helpers/webConn";
 import { IDataPacket } from "@/interfaces/IDataPacket";
@@ -16,7 +17,6 @@ import debounce from "lodash.debounce";
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Line } from "vue-chartjs";
 import { useI18n } from "vue-i18n";
-import BoostStatus from "@/enums/BoostStatus";
 const { t } = useI18n({ useScope: "global" });
 
 const webConn = inject<WebConn>("webConn");
@@ -26,6 +26,9 @@ const clientStore = useClientStore();
 
 const status = ref<string>();
 const stirStatus = ref<string>();
+const canAdvanceStep = ref(false);
+const actionError = ref("");
+const pauseTogglePending = ref(false);
 const temperature = ref<number>();
 const outputPercent = ref<number>();
 const targetTemperature = ref<number>();
@@ -65,6 +68,9 @@ const stirInterval = ref<Array<number>>([0, 3]);
 const stirMax = ref<number>(6);
 
 const focussedField = ref<string>("");
+const scheduleIsActive = computed(() => status.value === "Running" || status.value === "PAUSED");
+const stirToggleDisabled = computed(() => !["Idle", "Running", "PAUSED"].includes(stirStatus.value ?? ""));
+const stirIsRunning = computed(() => stirStatus.value === "Running" || stirStatus.value === "PAUSED");
 
 const dynamicColor = () => {
   const r = Math.floor(Math.random() * 255);
@@ -400,6 +406,7 @@ const getData = async () => {
 
   status.value = apiResult.data.status;
   stirStatus.value = apiResult.data.stirStatus;
+  canAdvanceStep.value = apiResult.data.canAdvanceScheduleStep === true;
   temperature.value = apiResult.data.temp;
   outputPercent.value = apiResult.data.output;
   manualOverrideOutput.value = apiResult.data.manualOverrideOutput;
@@ -419,7 +426,7 @@ const getData = async () => {
     clearAllNotificationTimeouts();
   }
 
-  if (status.value === "Running" && lastRunningVersion.value !== serverRunningVersion) {
+  if ((status.value === "Running" || status.value === "PAUSED") && lastRunningVersion.value !== serverRunningVersion) {
     // the schedule has changed, we need to update
     getRunningSchedule();
   }
@@ -555,28 +562,79 @@ const stop = async () => {
   // todo capture error
 };
 
-const startStir = async () => {
-  const requestData = {
-    command: "StartStir",
-    data: {
-      max: stirMax.value,
-      intervalStart: stirInterval.value[0],
-      intervalStop: stirInterval.value[1],
-    },
-  };
+const togglePauseResume = async () => {
+  actionError.value = "";
+  if (webConn == null || !scheduleIsActive.value || pauseTogglePending.value) {
+    return;
+  }
 
-  await webConn?.doPostRequest(requestData);
-  // todo capture error
+  pauseTogglePending.value = true;
+  try {
+    const result = await webConn.doPostRequest({
+      command: "TogglePause",
+      data: null,
+    });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pauseTogglePending.value = false;
+  }
 };
 
-const stopStir = async () => {
-  const requestData = {
-    command: "StopStir",
-    data: null,
-  };
+const toggleStir = async () => {
+  actionError.value = "";
+  if (webConn == null || stirToggleDisabled.value) {
+    return;
+  }
 
-  webConn?.doPostRequest(requestData);
-  // todo capture error
+  const requestData =
+    stirStatus.value === "Idle"
+      ? {
+          command: "StartStir",
+          data: {
+            max: stirMax.value,
+            intervalStart: stirInterval.value[0],
+            intervalStop: stirInterval.value[1],
+          },
+        }
+      : { command: "StopStir", data: null };
+
+  try {
+    const result = await webConn.doPostRequest(requestData);
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+const advanceScheduleStep = async () => {
+  actionError.value = "";
+  if (webConn == null || !canAdvanceStep.value || !window.confirm(t("control.confirm_advance_step"))) {
+    return;
+  }
+
+  try {
+    const result = await webConn.doPostRequest({
+      command: "AdvanceScheduleStep",
+      data: null,
+    });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  }
 };
 
 const debounceTargetTemp = debounce(changeTargetTemp, 1000);
@@ -726,6 +784,9 @@ const labelTargetTemp = computed(() => {
   </v-dialog>
 
   <v-container class="spacing-playground pa-6" fluid>
+    <v-alert v-if="actionError" type="error" closable class="mb-4" @click:close="actionError = ''">
+      {{ actionError }}
+    </v-alert>
     <v-form fast-fail @submit.prevent>
       <v-row style="height: 50vh">
         <Line v-if="chartInitDone && chartData" :options="chartOptions" :data="chartData" />
@@ -769,10 +830,28 @@ const labelTargetTemp = computed(() => {
 
       </v-row>
       <v-row>
-        <v-col cols="12" md="6">
+        <v-col cols="12" md="4">
           <v-btn v-if="status === 'Idle'" color="success" class="mt-4" block @click="start"> {{ $t('control.start') }} </v-btn>
           <v-btn v-else color="error" class="mt-4" block @click="stop"> {{ $t('control.stop') }} </v-btn>
         </v-col>
+        <v-col cols="12" md="4">
+          <v-btn
+            color="info"
+            class="mt-4"
+            block
+            :disabled="!scheduleIsActive || pauseTogglePending"
+            @click="togglePauseResume">
+            {{ status === 'PAUSED' ? $t('control.resume') : $t('control.pause') }}
+          </v-btn>
+        </v-col>
+        <v-col cols="12" md="4">
+          <v-btn color="warning" class="mt-4" block :disabled="!canAdvanceStep" @click="advanceScheduleStep">
+            {{ $t('control.advance_step') }}
+          </v-btn>
+        </v-col>
+      </v-row>
+
+      <v-row>
         <v-col cols="12" md="3">
           <v-text-field
             v-model.number="manualOverrideOutput"
@@ -792,6 +871,16 @@ const labelTargetTemp = computed(() => {
       <v-row>
         <v-col cols="12" md="3">
           <v-text-field v-model="stirStatus" readonly :label="$t('control.status')" />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-btn
+            :color="stirIsRunning ? 'error' : 'success'"
+            class="mt-2"
+            block
+            :disabled="stirToggleDisabled"
+            @click="toggleStir">
+            {{ stirIsRunning ? $t('control.stir_off') : $t('control.stir_on') }}
+          </v-btn>
         </v-col>
       </v-row>
 
@@ -818,13 +907,6 @@ const labelTargetTemp = computed(() => {
             </template>
           </v-range-slider>
 
-        </v-col>
-      </v-row>
-
-      <v-row>
-        <v-col cols="12" md="6">
-          <v-btn v-if="stirStatus === 'Idle'" color="success" class="mt-4" block @click="startStir"> {{ $t('control.start') }} </v-btn>
-          <v-btn v-else color="error" class="mt-4" block @click="stopStir"> {{ $t('control.stop') }} </v-btn>
         </v-col>
       </v-row>
 

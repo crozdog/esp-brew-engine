@@ -2,6 +2,7 @@
 #define _ExecutionStep_H_
 
 #include <chrono>
+#include <cstdint>
 #include "nlohmann_json.hpp"
 
 using namespace std;
@@ -16,6 +17,7 @@ public:
     bool extendIfNeeded;
     bool allowBoost;
     bool boil = false;
+    uint16_t scheduleStepIndex = 0;
 
     json to_json()
     {

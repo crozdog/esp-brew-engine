@@ -81,6 +81,7 @@ private:
     static void reboot(void *arg);
     static void factoryReset(void *arg);
     static void buzzer(void *arg);
+    static void chirp(void *arg);
 
     void readTempSensorSettings();
     void detectOnewireTemperatureSensors();
@@ -100,6 +101,8 @@ private:
     void addDefaultMash();
     void start();
     void togglePause();
+    bool canAdvanceScheduleStep() const;
+    bool advanceScheduleStep();
     void loadSchedule();
     void recalculateScheduleAfterOverTime();
     void stop();
@@ -191,6 +194,7 @@ private:
     gpio_num_t stirButton_PIN;
     gpio_num_t scheduleButton_PIN;
     gpio_num_t nextScheduleButton_PIN;
+    gpio_num_t advanceStepButton_PIN;
     gpio_num_t buzzer_PIN;
 
     uint8_t buzzerTime; // in seconds

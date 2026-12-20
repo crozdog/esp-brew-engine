@@ -19,6 +19,7 @@ const systemSettings = ref<ISystemSettings>({
   stirButtonPin: 13,
   scheduleButtonPin: 14,
   nextScheduleButtonPin: 26,
+  advanceStepButtonPin: 27,
   buzzerPin: 0,
   buzzerTime: 2,
   invertOutputs: false,
@@ -238,6 +239,18 @@ const scaleChanged = () => {
         <v-col cols="12" md="3">
           <v-text-field type="number" min="0" max="33" v-model.number="systemSettings.nextScheduleButtonPin"
             :label='t("systemSettings.pause_resume_button_pin")'>
+            <template v-slot:append>
+              <v-tooltip :text='t("systemSettings.button_pin_tooltip")'>
+                <template v-slot:activator="{ props }">
+                  <v-icon size="small" v-bind="props">{{ mdiHelp }}</v-icon>
+                </template>
+              </v-tooltip>
+            </template>
+          </v-text-field>
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field type="number" min="0" max="33" v-model.number="systemSettings.advanceStepButtonPin"
+            :label='t("systemSettings.advance_step_button_pin")'>
             <template v-slot:append>
               <v-tooltip :text='t("systemSettings.button_pin_tooltip")'>
                 <template v-slot:activator="{ props }">

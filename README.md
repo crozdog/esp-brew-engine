@@ -105,19 +105,25 @@ Uses the standard PCF8574 backpack pin mapping.
 - It is recommended to use a +5V level shifter for SCL/SDA to the display. 
 
 ## Attaching buttons 
-Added three configurable, debounced, active-low button inputs:
+Added four configurable, debounced, active-low button inputs:
 - Defaulted to GPIO 13: toggles stirring.
 - Defaulted to GPIO 14: starts/stops the last selected schedule.
-- Defaulted to GPIO 26: advances to the next schedule in the dropdown list.
+- Defaulted to GPIO 26: pauses/resumes the running schedule.
+- Defaulted to GPIO 27: hold for 1.5 seconds to skip the remainder of the current schedule step and advance to the next step. A configured buzzer gives a brief confirmation chirp.
+- GPIO 27 does not overlap the default stir output (GPIO 25), heaters (GPIO 32/33), buzzer (GPIO 18), or 1-Wire bus (GPIO 17).
 - Internal pull-ups are enabled; wire each momentary button between its GPIO and GND.
 - Set button pin to 0 to disable it.
-- Duplicate button pin assignments disable the schedule button.
+- Button pins that conflict with another button or a configured hardware GPIO are disabled at startup.
 - Schedule start is ignored safely when no schedule has been selected.
 - Pins are configurable through Kconfig and the web System Settings page. Changes require a restart.
 
+## Control page
+
+- Start/Stop controls the selected brew schedule.
+- Pause/Resume is enabled only while a schedule is running or paused, and uses the same handler as the GPIO 26 button.
+- Advance / Skip Step is enabled when a next schedule step is available and asks for confirmation before skipping the current step.
+- Stir / Pump toggles the relay and reflects the current stir/pump state.
 
 ## Planned Features (possible)
-- Backup and Restore config data.
 - Resume maish from custom timepoint.
-- Pauze function.
 - Dns server so when in AP mode the resolving the hostname works.

@@ -262,21 +262,26 @@ void BrewEngine::displayLoop(void *arg)
 
 void BrewEngine::initButtons()
 {
-	uint64_t pinMask = 0;
-	if (this->stirButton_PIN > GPIO_NUM_0 && this->stirButton_PIN == this->scheduleButton_PIN)
+	uint64_t reservedPinMask = 0;
+	uint64_t buttonPinMask = 0;
+	auto reservePin = [&reservedPinMask](gpio_num_t pin)
 	{
-		ESP_LOGE(TAG, "Stir and schedule buttons use the same GPIO%d; disabling the schedule button",
-			this->scheduleButton_PIN);
-		this->scheduleButton_PIN = GPIO_NUM_NC;
-	}
-	if (this->nextScheduleButton_PIN > GPIO_NUM_0 &&
-		(this->nextScheduleButton_PIN == this->stirButton_PIN || this->nextScheduleButton_PIN == this->scheduleButton_PIN))
+		if (pin > GPIO_NUM_0 && GPIO_IS_VALID_GPIO(pin))
+		{
+			reservedPinMask |= 1ULL << pin;
+		}
+	};
+	reservePin(this->stir_PIN);
+	reservePin(this->buzzer_PIN);
+	reservePin(this->oneWire_PIN);
+	reservePin(this->displayScl_PIN);
+	reservePin(this->displaySda_PIN);
+	for (const auto &heater : this->heaters)
 	{
-		ESP_LOGE(TAG, "Pause/resume button duplicates another button on GPIO%d; disabling it",
-			this->nextScheduleButton_PIN);
-		this->nextScheduleButton_PIN = GPIO_NUM_NC;
+		reservePin(heater->pinNr);
 	}
-	auto addButton = [&pinMask](gpio_num_t &pin, const char *name)
+
+	auto addButton = [&reservedPinMask, &buttonPinMask](gpio_num_t &pin, const char *name)
 	{
 		if (pin == GPIO_NUM_0)
 		{
@@ -288,20 +293,34 @@ void BrewEngine::initButtons()
 			pin = GPIO_NUM_NC;
 			return;
 		}
-		pinMask |= 1ULL << pin;
+		uint64_t pinBit = 1ULL << pin;
+		if (reservedPinMask & pinBit)
+		{
+			ESP_LOGE(TAG, "%s button GPIO%d conflicts with a configured hardware pin; disabling it", name, pin);
+			pin = GPIO_NUM_NC;
+			return;
+		}
+		if (buttonPinMask & pinBit)
+		{
+			ESP_LOGE(TAG, "%s button GPIO%d conflicts with another button; disabling it", name, pin);
+			pin = GPIO_NUM_NC;
+			return;
+		}
+		buttonPinMask |= pinBit;
 	};
 
 	addButton(this->stirButton_PIN, "Stir");
 	addButton(this->scheduleButton_PIN, "Schedule");
 	addButton(this->nextScheduleButton_PIN, "Pause/resume");
-	if (pinMask == 0)
+	addButton(this->advanceStepButton_PIN, "Advance step");
+	if (buttonPinMask == 0)
 	{
 		ESP_LOGI(TAG, "Button inputs are disabled");
 		return;
 	}
 
 	gpio_config_t config = {};
-	config.pin_bit_mask = pinMask;
+	config.pin_bit_mask = buttonPinMask;
 	config.mode = GPIO_MODE_INPUT;
 	config.pull_up_en = GPIO_PULLUP_ENABLE;
 	config.pull_down_en = GPIO_PULLDOWN_DISABLE;
@@ -313,8 +332,8 @@ void BrewEngine::initButtons()
 		return;
 	}
 
-	ESP_LOGI(TAG, "Button inputs initialized (stir GPIO%d, schedule GPIO%d, pause/resume GPIO%d)",
-		this->stirButton_PIN, this->scheduleButton_PIN, this->nextScheduleButton_PIN);
+	ESP_LOGI(TAG, "Button inputs initialized (stir GPIO%d, schedule GPIO%d, pause/resume GPIO%d, advance GPIO%d)",
+		this->stirButton_PIN, this->scheduleButton_PIN, this->nextScheduleButton_PIN, this->advanceStepButton_PIN);
 	xTaskCreate(&this->buttonLoop, "button_task", 4096, this, 4, NULL);
 }
 
@@ -332,6 +351,9 @@ void BrewEngine::buttonLoop(void *arg)
 	ButtonState stirButton = {instance->stirButton_PIN};
 	ButtonState scheduleButton = {instance->scheduleButton_PIN};
 	ButtonState pauseResumeButton = {instance->nextScheduleButton_PIN};
+	ButtonState advanceStepButton = {instance->advanceStepButton_PIN};
+	TickType_t advancePressStartedAt = 0;
+	bool advanceTriggered = false;
 
 	auto pressed = [](ButtonState &button)
 	{
@@ -413,6 +435,24 @@ void BrewEngine::buttonLoop(void *arg)
 			}
 		}
 
+		if (pressed(advanceStepButton))
+		{
+			advancePressStartedAt = xTaskGetTickCount();
+		}
+		if (!advanceStepButton.stablePressed)
+		{
+			advanceTriggered = false;
+		}
+		else if (!advanceTriggered &&
+			(xTaskGetTickCount() - advancePressStartedAt) >= pdMS_TO_TICKS(1500))
+		{
+			advanceTriggered = true;
+			if (!instance->advanceScheduleStep())
+			{
+				ESP_LOGW(TAG, "No next schedule step available; ignoring advance button");
+			}
+		}
+
 		vTaskDelay(pdMS_TO_TICKS(20));
 	}
 
@@ -432,6 +472,7 @@ void BrewEngine::readSystemSettings()
 	this->stirButton_PIN = (gpio_num_t)this->settingsManager->Read("stirButtonPin", (uint16_t)CONFIG_STIR_BUTTON);
 	this->scheduleButton_PIN = (gpio_num_t)this->settingsManager->Read("schedButtonPin", (uint16_t)CONFIG_SCHEDULE_BUTTON);
 	this->nextScheduleButton_PIN = (gpio_num_t)this->settingsManager->Read("nextSchedBtnPin", (uint16_t)CONFIG_NEXT_SCHEDULE_BUTTON);
+	this->advanceStepButton_PIN = (gpio_num_t)this->settingsManager->Read("advanceStepButtonPin", (uint16_t)CONFIG_ADVANCE_STEP_BUTTON);
 	this->buzzer_PIN = (gpio_num_t)this->settingsManager->Read("buzzerPin", (uint16_t)CONFIG_BUZZER);
 	this->buzzerTime = this->settingsManager->Read("buzzerTime", (uint8_t)2);
 
@@ -514,6 +555,15 @@ void BrewEngine::saveSystemSettingsJson(const json &config)
 		{
 			this->settingsManager->Write("nextSchedBtnPin", (uint16_t)pin);
 			this->nextScheduleButton_PIN = (gpio_num_t)pin;
+		}
+	}
+	if (!config["advanceStepButtonPin"].is_null() && config["advanceStepButtonPin"].is_number())
+	{
+		int pin = config["advanceStepButtonPin"];
+		if (pin >= 0 && pin <= 33 && (pin == 0 || GPIO_IS_VALID_GPIO(pin)))
+		{
+			this->settingsManager->Write("advanceStepButtonPin", (uint16_t)pin);
+			this->advanceStepButton_PIN = (gpio_num_t)pin;
 		}
 	}
 	if (!config["buzzerPin"].is_null() && config["buzzerPin"].is_number())
@@ -1385,6 +1435,7 @@ void BrewEngine::loadSchedule()
 	execStep0->temperature = prevTemp;
 	execStep0->extendIfNeeded = false;
 	execStep0->boil = schedule->boil;
+	execStep0->scheduleStepIndex = 0;
 	this->executionSteps.insert(std::make_pair(stepIndex, execStep0));
 
 	string iso_string = this->to_iso_8601(prevTime);
@@ -1393,9 +1444,11 @@ void BrewEngine::loadSchedule()
 	int extendNotifications = 0;
 
 	stepIndex++;
+	uint16_t scheduleStepIndex = 0;
 
 	for (auto const &step : schedule->steps)
 	{
+		scheduleStepIndex++;
 		// a step can actualy be 2 different executions, 1 step time that needs substeps calcualted, and one fixed
 
 		if (step->stepTime > 0 || step->extendStepTimeIfNeeded)
@@ -1448,6 +1501,7 @@ void BrewEngine::loadSchedule()
 				execStep->temperature = subStepTemp;
 				execStep->extendIfNeeded = false;
 				execStep->boil = step->boil;
+				execStep->scheduleStepIndex = scheduleStepIndex;
 
 				if (step->allowBoost && this->boostModeUntil > 0)
 				{
@@ -1495,6 +1549,7 @@ void BrewEngine::loadSchedule()
 			execStep->temperature = (float)step->temperature;
 			execStep->extendIfNeeded = step->extendStepTimeIfNeeded;
 			execStep->boil = step->boil;
+			execStep->scheduleStepIndex = scheduleStepIndex;
 
 			this->executionSteps.insert(std::make_pair(stepIndex, execStep));
 
@@ -1517,6 +1572,7 @@ void BrewEngine::loadSchedule()
 		holdStep->temperature = (float)step->temperature;
 		holdStep->extendIfNeeded = false;
 		holdStep->boil = step->boil;
+		holdStep->scheduleStepIndex = scheduleStepIndex;
 
 		this->executionSteps.insert(std::make_pair(stepIndex, holdStep));
 		stepIndex++;
@@ -1683,6 +1739,85 @@ void BrewEngine::togglePause()
 	this->resetPitTime = true;
 	this->runningVersion++;
 	ESP_LOGI(TAG, "Schedule resumed");
+}
+
+bool BrewEngine::canAdvanceScheduleStep() const
+{
+	if (!this->controlRun || this->selectedMashScheduleName.empty() || this->executionSteps.empty())
+	{
+		return false;
+	}
+
+	auto currentStep = this->executionSteps.find(this->currentMashStep);
+	if (currentStep == this->executionSteps.end())
+	{
+		return false;
+	}
+
+	for (auto step = this->executionSteps.upper_bound(this->currentMashStep);
+		 step != this->executionSteps.end(); ++step)
+	{
+		if (step->second->scheduleStepIndex > currentStep->second->scheduleStepIndex)
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool BrewEngine::advanceScheduleStep()
+{
+	if (!this->canAdvanceScheduleStep())
+	{
+		return false;
+	}
+
+	auto currentStep = this->executionSteps.find(this->currentMashStep);
+	auto nextStep = this->executionSteps.upper_bound(this->currentMashStep);
+	while (nextStep != this->executionSteps.end() &&
+		nextStep->second->scheduleStepIndex <= currentStep->second->scheduleStepIndex)
+	{
+		++nextStep;
+	}
+
+	if (nextStep == this->executionSteps.end())
+	{
+		return false;
+	}
+
+	auto targetTime = this->schedulePaused ? this->pauseStartedAt : system_clock::now();
+	auto timeShift = targetTime - nextStep->second->time;
+	for (auto step = nextStep; step != this->executionSteps.end(); ++step)
+	{
+		step->second->time += timeShift;
+	}
+	for (auto &notification : this->notifications)
+	{
+		if (!notification->done)
+		{
+			notification->timePoint += timeShift;
+			if (notification->timePoint < targetTime)
+			{
+				notification->done = true;
+			}
+		}
+	}
+
+	this->currentMashStep = nextStep->first;
+	this->inOverTime = false;
+	this->boostStatus = Off;
+	this->overrideTargetTemperature = std::nullopt;
+	this->resetPitTime = true;
+	this->runningVersion++;
+	ESP_LOGI(TAG, "Advanced to schedule step %u", nextStep->second->scheduleStepIndex);
+
+	if (xTaskCreate(&BrewEngine::chirp, "advance_chirp", 1024, this, 10, NULL) != pdPASS)
+	{
+		ESP_LOGW(TAG, "Could not start advance confirmation chirp");
+	}
+
+	return true;
 }
 
 void BrewEngine::startStir(const json &stirConfig)
@@ -2409,6 +2544,20 @@ void BrewEngine::buzzer(void *arg)
 	vTaskDelete(NULL);
 }
 
+void BrewEngine::chirp(void *arg)
+{
+	BrewEngine *instance = (BrewEngine *)arg;
+
+	if (instance->buzzer_PIN > GPIO_NUM_0)
+	{
+		gpio_set_level(instance->buzzer_PIN, instance->gpioHigh);
+		vTaskDelay(pdMS_TO_TICKS(100));
+		gpio_set_level(instance->buzzer_PIN, instance->gpioLow);
+	}
+
+	vTaskDelete(NULL);
+}
+
 string BrewEngine::processCommand(const string &payLoad)
 {
 	ESP_LOGD(TAG, "payLoad %s", payLoad.c_str());
@@ -2490,6 +2639,7 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"lastLogDateTime", lastLogDateTime},
 			{"tempLog", jTempLog},
 			{"runningVersion", this->runningVersion},
+			{"canAdvanceScheduleStep", this->canAdvanceScheduleStep()},
 			{"inOverTime", this->inOverTime},
 			{"boostStatus", this->boostStatus},
 		};
@@ -2598,6 +2748,26 @@ string BrewEngine::processCommand(const string &payLoad)
 	else if (command == "StopStir")
 	{
 		this->stopStir();
+	}
+	else if (command == "TogglePause")
+	{
+		if (!this->controlRun || this->executionSteps.empty())
+		{
+			message = "No running schedule to pause or resume.";
+			success = false;
+		}
+		else
+		{
+			this->togglePause();
+		}
+	}
+	else if (command == "AdvanceScheduleStep")
+	{
+		if (!this->advanceScheduleStep())
+		{
+			message = "No next schedule step is available.";
+			success = false;
+		}
 	}
 	else if (command == "GetMashSchedules")
 	{
@@ -2748,6 +2918,7 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"stirButtonPin", this->stirButton_PIN},
 			{"scheduleButtonPin", this->scheduleButton_PIN},
 			{"nextScheduleButtonPin", this->nextScheduleButton_PIN},
+			{"advanceStepButtonPin", this->advanceStepButton_PIN},
 			{"buzzerPin", this->buzzer_PIN},
 			{"buzzerTime", this->buzzerTime},
 			{"invertOutputs", this->invertOutputs},
