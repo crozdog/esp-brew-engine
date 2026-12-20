@@ -3,13 +3,16 @@
 
 ## Description
 
-ESP Brew Engine is a brew controller for ESP32, it can be used to control maish and cooking.
+ESP Brew Engine is a brew controller for ESP32, it can be used to control mash and cooking.
 
 It is open source and build in c++ using esp-idf RTOS.
 
+I have modified the original code to use ESP Brew Engine to replace ArdBir running on an Arduino Uno, 
+but retain some hardware elements such as PSU, SSR's, case, power connectors & push buttons.
+
 ## Features
 
-- Multiple Configurable Maish Schedules.
+- Multiple Configurable Mash & Boil Schedules.
 - Configurable PID control.
 - Up to 10 Configurable Heaters.
 - Up to 10 One-wire Sensors.
@@ -25,8 +28,11 @@ It is open source and build in c++ using esp-idf RTOS.
 - Import BeerXML.
 - Dark/Light Theme.
 - 2 PID settings, one for mash and one for boil.
+- Can now use a single mash and boil schedule with selectable PID programs instead of seperate schedules
 - (Optional) Hardware I2C 20x4 display.
 - (Optional) Hardware control buttons.
+- Added Pause/Resume, Advance/Skip and Stir/Pump On/Off control buttons onto the Control webpage
+- Configuration Backup & Restore added to System Settings webpage
 
 ## Screenshots
 
@@ -102,13 +108,14 @@ Uses the standard PCF8574 backpack pin mapping.
 - I2C address defaults to 0x27. Address is configurable in Kconfig and System Settings as decimal 39.
 - SCL/SDA set to 0 still disables the display.
 - Default SCL is GPIO22, SDA is GPIO21.
-- It is recommended to use a +5V level shifter for SCL/SDA to the display. 
+- It is recommended to use a +5V level shifter for SCL/SDA to the display IF the display doesn't incorporate native SCL/SDA IO. 
 
 ## Attaching buttons 
 Added three configurable, debounced, active-low button inputs:
-- Defaulted to GPIO 13: toggles stirring.
-- Defaulted to GPIO 14: starts/stops the last selected schedule.
-- Defaulted to GPIO 26: advances to the next schedule in the dropdown list.
+- Defaulted to GPIO 13: Stir/Pump: Toggle the pump relay on or off.
+- Defaulted to GPIO 14: Schedule: Start the selected schedule, or stop it if it’s running.
+- Defaulted to GPIO 26: Pause/Resume: Pause a running schedule or resume a paused one.
+- Defaulted to GPIO 27: Advance/Skip: Hold for 1.5 seconds to skip to the next schedule step. Works only while a schedule is running or paused; a successful advance chirps the buzzer.
 - Internal pull-ups are enabled; wire each momentary button between its GPIO and GND.
 - Set button pin to 0 to disable it.
 - Duplicate button pin assignments disable the schedule button.
@@ -117,7 +124,4 @@ Added three configurable, debounced, active-low button inputs:
 
 
 ## Planned Features (possible)
-- Backup and Restore config data.
-- Resume maish from custom timepoint.
-- Pauze function.
 - Dns server so when in AP mode the resolving the hostname works.
