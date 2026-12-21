@@ -65,6 +65,12 @@ const closeDeleteDialog = async () => {
 
 const editStep = async (item: IMashStep) => {
   item.additions ??= [];
+  item.pumpMode ??= "manual";
+  item.pumpOnSeconds ??= 300;
+  item.pumpOffSeconds ??= 45;
+  item.holdForConfirmation ??= false;
+  item.heatingProfile ??= "auto";
+  item.timerStartMode ??= "onTarget";
   editingStep.value = item;
   showStepDialog.value = true;
 };
@@ -98,6 +104,13 @@ const addBoilAddition = () => {
   });
   newAdditionName.value = "";
   newAdditionTime.value = 0;
+};
+
+const stepNameChanged = (name: string) => {
+  const normalized = name.toLowerCase();
+  if (!editingStep.value.holdForConfirmation && (normalized.includes("strike") || normalized.includes("mash-in") || normalized.includes("mash in"))) {
+    editingStep.value.holdForConfirmation = true;
+  }
 };
 
 const openStepsDeleteDialog = async (item: IMashStep) => {
@@ -138,7 +151,7 @@ const stepDeleteItemOk = async () => {
                   <v-text-field type="number" v-model.number="editingStep.index" :label='t("stepEditor.index")' />
                 </v-row>
                 <v-row>
-                  <v-text-field v-model="editingStep.name" :label='t("stepEditor.name")' />
+                  <v-text-field v-model="editingStep.name" :label='t("stepEditor.name")' @update:model-value="stepNameChanged" />
                 </v-row>
                 <v-row>
                   <v-text-field type="number" v-model.number="editingStep.temperature" :label="`${t('stepEditor.temperature')} ${appStore.tempUnit}`" />
@@ -156,7 +169,59 @@ const stepDeleteItemOk = async () => {
                   <v-checkbox v-model="editingStep.boil" :label='t("stepEditor.use_boil_pid")' />
                 </v-row>
                 <v-row>
+                  <v-select
+                    v-model="editingStep.heatingProfile"
+                    :items="[
+                      { title: t('stepEditor.profile_auto'), value: 'auto' },
+                      { title: t('stepEditor.profile_gentle'), value: 'gentle' },
+                      { title: t('stepEditor.profile_boil'), value: 'boil' },
+                    ]"
+                    :label='t("stepEditor.heating_profile")' />
+                </v-row>
+                <v-row>
+                  <v-select
+                    v-model="editingStep.timerStartMode"
+                    :items="[
+                      { title: t('stepEditor.timer_on_target'), value: 'onTarget' },
+                      { title: t('stepEditor.timer_immediate'), value: 'immediate' },
+                    ]"
+                    :label='t("stepEditor.timer_start_mode")' />
+                </v-row>
+                <v-row>
                   <v-text-field type="number" v-model.number="editingStep.time" :label='t("stepEditor.hold_time")' />
+                </v-row>
+                <v-row>
+                  <v-checkbox
+                    v-model="editingStep.holdForConfirmation"
+                    :label='t("stepEditor.hold_for_dough_in")' />
+                </v-row>
+                <v-row>
+                  <v-select
+                    v-model="editingStep.pumpMode"
+                    :items="[
+                      { title: t('stepEditor.pump_manual'), value: 'manual' },
+                      { title: t('stepEditor.pump_continuous'), value: 'continuous' },
+                      { title: t('stepEditor.pump_interval'), value: 'interval' },
+                    ]"
+                    :label='t("stepEditor.pump_mode")' />
+                </v-row>
+                <v-row v-if="editingStep.pumpMode === 'interval'">
+                  <v-col cols="6">
+                    <v-text-field
+                      v-model.number="editingStep.pumpOnSeconds"
+                      type="number"
+                      min="1"
+                      max="3600"
+                      :label='t("stepEditor.pump_on_seconds")' />
+                  </v-col>
+                  <v-col cols="6">
+                    <v-text-field
+                      v-model.number="editingStep.pumpOffSeconds"
+                      type="number"
+                      min="1"
+                      max="3600"
+                      :label='t("stepEditor.pump_off_seconds")' />
+                  </v-col>
                 </v-row>
                 <v-row v-if="editingStep.boil">
                   <v-col cols="12">

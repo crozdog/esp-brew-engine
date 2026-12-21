@@ -20,14 +20,26 @@ const webConn = inject<WebConn>("webConn");
 const appStore = useAppStore();
 const clientStore = useClientStore();
 
+interface ILegacyPidSettings {
+	kP: number;
+	kI: number;
+	kD: number;
+	boilkP: number;
+	boilkI: number;
+	boilkD: number;
+	pidLoopTime: number;
+	stepInterval: number;
+	boostModeUntil: number;
+}
+
 interface IConfigurationBackup {
 	application: "ESP Brew Engine";
-	schemaVersion: 1;
+	schemaVersion: 1 | 2;
 	createdAt: string;
 	configuration: {
 		systemSettings: ISystemSettings;
 		wifiSettings: IWifiSettings;
-		pidSettings: IPidSettings;
+		pidSettings: IPidSettings | ILegacyPidSettings;
 		heaters: Array<IHeater>;
 		temperatureSensors: Array<ITempSensor>;
 		schedules: Array<IMashSchedule>;
@@ -80,6 +92,11 @@ const isBoolean = (value: unknown): value is boolean =>
 const isString = (value: unknown): value is string => typeof value === "string";
 const isOptionalNumber = (record: Record<string, unknown>, key: string) =>
 	record[key] === undefined || isNumber(record[key]);
+const isPidProfile = (value: unknown) =>
+	isRecord(value) &&
+	isNumber(value.kp) &&
+	isNumber(value.ki) &&
+	isNumber(value.kd);
 
 const isBoilAddition = (value: unknown): value is IBoilAddition =>
 	isRecord(value) &&
@@ -103,7 +120,21 @@ const isMashStep = (value: unknown) =>
 	(value.allowBoost === undefined || isBoolean(value.allowBoost)) &&
 	(value.boil === undefined || isBoolean(value.boil)) &&
 	(value.additions === undefined ||
-		(Array.isArray(value.additions) && value.additions.every(isBoilAddition)));
+		(Array.isArray(value.additions) && value.additions.every(isBoilAddition))) &&
+	(value.pumpMode === undefined ||
+		value.pumpMode === "manual" ||
+		value.pumpMode === "continuous" ||
+		value.pumpMode === "interval") &&
+	isOptionalNumber(value, "pumpOnSeconds") &&
+	isOptionalNumber(value, "pumpOffSeconds") &&
+	(value.holdForConfirmation === undefined || isBoolean(value.holdForConfirmation)) &&
+	(value.heatingProfile === undefined ||
+		value.heatingProfile === "auto" ||
+		value.heatingProfile === "gentle" ||
+		value.heatingProfile === "boil") &&
+	(value.timerStartMode === undefined ||
+		value.timerStartMode === "onTarget" ||
+		value.timerStartMode === "immediate");
 
 const isNotification = (value: unknown) =>
 	isRecord(value) &&
@@ -126,7 +157,7 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 	if (
 		!isRecord(value) ||
 		value.application !== "ESP Brew Engine" ||
-		value.schemaVersion !== 1 ||
+		(value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
 		!isString(value.createdAt)
 	) {
 		return false;
@@ -172,6 +203,10 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 		isOptionalNumber(systemSettings, "dryRunNoRiseMinC") &&
 		isOptionalNumber(systemSettings, "dryRunNoRiseTimeSec") &&
 		isOptionalNumber(systemSettings, "dryRunNoRiseMaxTempC") &&
+		isOptionalNumber(systemSettings, "probeDifferentialLimitC") &&
+		isOptionalNumber(systemSettings, "batchVolumeLitres") &&
+		(systemSettings.timezone === undefined || isString(systemSettings.timezone)) &&
+		(systemSettings.ntfyTopic === undefined || isString(systemSettings.ntfyTopic)) &&
 		isNumber(systemSettings.buzzerPin) &&
 		isNumber(systemSettings.buzzerTime) &&
 		isBoolean(systemSettings.invertOutputs) &&
@@ -184,12 +219,12 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 		isNumber(wifiSettings.maxPower) &&
 		(wifiSettings.hostname === undefined || isString(wifiSettings.hostname)) &&
 		isRecord(pidSettings) &&
-		isNumber(pidSettings.kP) &&
-		isNumber(pidSettings.kI) &&
-		isNumber(pidSettings.kD) &&
-		isNumber(pidSettings.boilkP) &&
-		isNumber(pidSettings.boilkI) &&
-		isNumber(pidSettings.boilkD) &&
+		(value.schemaVersion === 1
+			? (isPidProfile(pidSettings.mashPid) && isPidProfile(pidSettings.boilPid)) ||
+				(isNumber(pidSettings.kP) && isNumber(pidSettings.kI) &&
+					isNumber(pidSettings.kD) && isNumber(pidSettings.boilkP) &&
+					isNumber(pidSettings.boilkI) && isNumber(pidSettings.boilkD))
+			: isPidProfile(pidSettings.mashPid) && isPidProfile(pidSettings.boilPid)) &&
 		isNumber(pidSettings.pidLoopTime) &&
 		isNumber(pidSettings.stepInterval) &&
 		isNumber(pidSettings.boostModeUntil) &&
@@ -249,7 +284,7 @@ const createBackup = async () => {
 
 		const backup: IConfigurationBackup = {
 			application: "ESP Brew Engine",
-			schemaVersion: 1,
+			schemaVersion: 2,
 			createdAt: new Date().toISOString(),
 			configuration: {
 				systemSettings,

@@ -40,6 +40,10 @@ const systemSettings = ref<ISystemSettings>({
   dryRunNoRiseMinC: 0.2,
   dryRunNoRiseTimeSec: 180,
   dryRunNoRiseMaxTempC: 95,
+  probeDifferentialLimitC: 3.5,
+  batchVolumeLitres: 40,
+  timezone: "AEST-10",
+  ntfyTopic: "",
 });
 
 // is same as enum TemperatureScale, but this wel never change, converting enum to options would be wastefull
@@ -409,6 +413,40 @@ const scaleChanged = () => {
         </v-col>
         <v-col cols="12" md="3" class="d-flex align-center">
           <span class="text-caption">{{ t("systemSettings.probe_invalid_values") }}</span>
+        </v-col>
+      </v-row>
+      <div class="text-subtitle-2 mt-6 mb-2">{{ t("systemSettings.brew_timing") }}</div>
+      <v-divider :thickness="4" />
+      <v-row class="mt-2">
+        <v-col cols="12" md="3">
+          <v-text-field
+            v-model.number="systemSettings.probeDifferentialLimitC"
+            type="number"
+            min="0.5"
+            max="15"
+            step="0.1"
+            :label='t("systemSettings.probe_differential_limit")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field
+            v-model.number="systemSettings.batchVolumeLitres"
+            type="number"
+            min="1"
+            max="1000"
+            step="0.5"
+            :label='t("systemSettings.batch_volume")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field
+            v-model="systemSettings.timezone"
+            :label='t("systemSettings.timezone")'
+            placeholder="AEST-10" />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field
+            v-model="systemSettings.ntfyTopic"
+            :label='t("systemSettings.ntfy_topic")'
+            placeholder="my-private-brew-topic" />
         </v-col>
       </v-row>
 

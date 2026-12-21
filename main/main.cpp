@@ -11,6 +11,7 @@
 #include "wifi-connect.h"
 #include "brew-engine.h"
 #include "settings-manager.h"
+#include <cstdlib>
 
 using std::cout;
 using std::endl;
@@ -62,6 +63,9 @@ extern "C" void app_main(void)
         // Our settings manager is helper for the nvs_get/write
         settingsManager = new SettingsManager();
         settingsManager->Init();
+        string timezone = settingsManager->Read("timezone", (string)"AEST-10");
+        setenv("TZ", timezone.c_str(), 1);
+        tzset();
 
         // WifiConnect is a helper that connects to wifi or starts a wifi ap
         wifiConnector = new WiFiConnect(settingsManager);
@@ -78,6 +82,11 @@ extern "C" void app_main(void)
         brewEngine->GetWifiSettingsJson = fpGetSettingsJson;
         brewEngine->SaveWifiSettingsJson = fpSaveSettingsJson;
         brewEngine->ScanWifiJson = fpScanJson;
+        wifiConnector->GotIpCallback = [](string ipAddress)
+        {
+            brewEngine->setLocalIpAddress(ipAddress);
+            return ipAddress;
+        };
         brewEngine->Init();
 
         ESP_LOGI(TAG, "BrewEngine booted");

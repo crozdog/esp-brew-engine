@@ -44,7 +44,16 @@ interface IBoilAdditionStatus {
 
 const status = ref<string>();
 const stirStatus = ref<string>();
+const pumpConfigured = ref(false);
 const canAdvanceStep = ref(false);
+const pumpOn = ref(false);
+const pumpRestInterlock = ref(false);
+const probeDifferentialInterlock = ref(false);
+const doughInPending = ref(false);
+const delayedStartArmed = ref(false);
+const scheduledStartAt = ref<number | null>(null);
+const startMode = ref<"now" | "startAt" | "readyAt">("now");
+const startTime = ref("");
 const actionError = ref("");
 const pauseTogglePending = ref(false);
 const temperature = ref<number>();
@@ -54,6 +63,7 @@ const combinedWattage = ref(0);
 const boilMode = ref(false);
 const boilPowerPercent = ref(85);
 const boilPowerDirty = ref(false);
+const boilPowerManualOverride = ref(false);
 const boilSecondElementEnabled = ref(false);
 const safetyTrip = ref(false);
 const safetyTripReason = ref("");
@@ -103,8 +113,8 @@ const stirMax = ref<number>(6);
 
 const focussedField = ref<string>("");
 const scheduleIsActive = computed(() => status.value === "Running" || status.value === "PAUSED");
-const stirToggleDisabled = computed(() => !["Idle", "Running", "PAUSED"].includes(stirStatus.value ?? ""));
-const stirIsRunning = computed(() => stirStatus.value === "Running" || stirStatus.value === "PAUSED");
+const stirToggleDisabled = computed(() => !pumpConfigured.value);
+const stirIsRunning = computed(() => pumpOn.value);
 const boilControlDisabled = computed(() => !boilMode.value || status.value !== "Running" || safetyTrip.value);
 const currentBoilAdditions = computed(() => boilAdditions.value.filter((addition) => addition.scheduleStepIndex === currentBoilStepIndex.value));
 const activeBoilAdditionAlerts = computed(() => boilAdditions.value.filter((addition) => addition.alerted && !addition.acknowledged));
@@ -450,6 +460,13 @@ const getData = async () => {
 
   status.value = apiResult.data.status;
   stirStatus.value = apiResult.data.stirStatus;
+  pumpConfigured.value = apiResult.data.pumpConfigured === true;
+  pumpOn.value = apiResult.data.pumpOn === true;
+  pumpRestInterlock.value = apiResult.data.pumpRestInterlock === true;
+  probeDifferentialInterlock.value = apiResult.data.probeDifferentialInterlock === true;
+  doughInPending.value = apiResult.data.doughInPending === true;
+  delayedStartArmed.value = apiResult.data.delayedStartArmed === true;
+  scheduledStartAt.value = delayedStartArmed.value && apiResult.data.scheduledStartAt ? apiResult.data.scheduledStartAt : null;
   canAdvanceStep.value = apiResult.data.canAdvanceScheduleStep === true;
   temperature.value = apiResult.data.temp;
   outputPercent.value = apiResult.data.output;
@@ -459,6 +476,7 @@ const getData = async () => {
   if (!boilPowerDirty.value) {
     boilPowerPercent.value = apiResult.data.boilPowerPercent ?? 85;
   }
+  boilPowerManualOverride.value = apiResult.data.boilPowerManualOverride === true;
   boilSecondElementEnabled.value = apiResult.data.boilSecondElementEnabled === true;
   safetyTrip.value = apiResult.data.safetyTrip === true;
   safetyTripReason.value = apiResult.data.safetyTripReason ?? "";
@@ -591,6 +609,8 @@ const start = async () => {
     command: "Start",
     data: {
       selectedMashSchedule: null as string | null,
+      startMode: startMode.value,
+      startTime: startTime.value,
     },
   };
 
@@ -652,25 +672,12 @@ const togglePauseResume = async () => {
 };
 
 const toggleStir = async () => {
-  actionError.value = "";
-  if (webConn == null || stirToggleDisabled.value) {
+  if (webConn == null) {
     return;
   }
-
-  const requestData =
-    stirStatus.value === "Idle"
-      ? {
-          command: "StartStir",
-          data: {
-            max: stirMax.value,
-            intervalStart: stirInterval.value[0],
-            intervalStop: stirInterval.value[1],
-          },
-        }
-      : { command: "StopStir", data: null };
-
+  actionError.value = "";
   try {
-    const result = await webConn.doPostRequest(requestData);
+    const result = await webConn.doPostRequest({ command: "TogglePump", data: null });
     if (!result.success) {
       actionError.value = result.message || t("control.action_failed");
       return;
@@ -717,6 +724,26 @@ const saveBoilPower = async () => {
       return;
     }
     boilPowerDirty.value = false;
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+const setBoilPowerMode = async (manualOverride: boolean | null) => {
+  if (webConn == null || boilControlDisabled.value || manualOverride === null) {
+    return;
+  }
+  actionError.value = "";
+  try {
+    const result = await webConn.doPostRequest({
+      command: "SetBoilPowerMode",
+      data: { manualOverride },
+    });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
     await getData();
   } catch (error) {
     actionError.value = error instanceof Error ? error.message : String(error);
@@ -786,6 +813,23 @@ const acknowledgeBoilAddition = async () => {
     actionError.value = error instanceof Error ? error.message : String(error);
   } finally {
     boilAdditionAcknowledgePending.value = false;
+  }
+};
+
+const confirmDoughIn = async () => {
+  if (webConn == null || !doughInPending.value) {
+    return;
+  }
+  actionError.value = "";
+  try {
+    const result = await webConn.doPostRequest({ command: "ConfirmDoughIn", data: null });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
   }
 };
 
@@ -971,6 +1015,21 @@ const labelTargetTemp = computed(() => {
         </v-btn>
       </div>
     </v-alert>
+    <v-alert v-if="probeDifferentialInterlock" type="warning" variant="tonal" class="mb-4">
+      {{ $t("control.probe_differential_hold") }}
+    </v-alert>
+    <v-alert v-if="pumpRestInterlock" type="info" variant="tonal" class="mb-4">
+      {{ $t("control.pump_rest_hold") }}
+    </v-alert>
+    <v-alert v-if="delayedStartArmed && scheduledStartAt" type="info" variant="tonal" class="mb-4">
+      {{ $t("control.schedule_armed", [new Date(scheduledStartAt * 1000).toLocaleString()]) }}
+    </v-alert>
+    <v-alert v-if="doughInPending" type="success" variant="tonal" prominent class="mb-4">
+      <div class="d-flex align-center justify-space-between flex-wrap ga-3">
+        <div>{{ $t("control.dough_in_prompt") }}</div>
+        <v-btn color="success" variant="flat" @click="confirmDoughIn">{{ $t("control.confirm_dough_in") }}</v-btn>
+      </div>
+    </v-alert>
     <v-alert v-if="actionError" type="error" closable class="mb-4" @click:close="actionError = ''">
       {{ actionError }}
     </v-alert>
@@ -1041,11 +1100,27 @@ const labelTargetTemp = computed(() => {
 
       </v-row>
       <v-row>
-        <v-col cols="12" md="4">
+        <v-col cols="12" md="3">
+          <v-select
+            v-model="startMode"
+            :items="[
+              { title: $t('control.start_now'), value: 'now' },
+              { title: $t('control.start_at'), value: 'startAt' },
+              { title: $t('control.ready_at'), value: 'readyAt' },
+            ]"
+            item-title="title"
+            item-value="value"
+            :label="$t('control.schedule_start_mode')"
+            :disabled="status !== 'Idle'" />
+        </v-col>
+        <v-col v-if="startMode !== 'now'" cols="12" md="3">
+          <v-text-field v-model="startTime" type="time" :label="$t('control.start_time')" :disabled="status !== 'Idle'" />
+        </v-col>
+        <v-col cols="12" md="2">
           <v-btn v-if="status === 'Idle' || status === 'SAFETY TRIP'" color="success" class="mt-4" block :disabled="safetyTrip" @click="start"> {{ $t('control.start') }} </v-btn>
           <v-btn v-else color="error" class="mt-4" block @click="stop"> {{ $t('control.stop') }} </v-btn>
         </v-col>
-        <v-col cols="12" md="4">
+        <v-col cols="12" md="2">
           <v-btn
             color="info"
             class="mt-4"
@@ -1055,7 +1130,7 @@ const labelTargetTemp = computed(() => {
             {{ status === 'PAUSED' ? $t('control.resume') : $t('control.pause') }}
           </v-btn>
         </v-col>
-        <v-col cols="12" md="4">
+        <v-col cols="12" md="2">
           <v-btn color="warning" class="mt-4" block :disabled="!canAdvanceStep || safetyTrip" @click="advanceScheduleStep">
             {{ $t('control.advance_step') }}
           </v-btn>
@@ -1097,6 +1172,14 @@ const labelTargetTemp = computed(() => {
         </v-col>
       </v-row>
       <v-row>
+        <v-col cols="12" md="4">
+          <v-switch
+            :model-value="boilPowerManualOverride"
+            :label="boilPowerManualOverride ? $t('control.boil_manual_override') : $t('control.boil_pid_auto')"
+            color="primary"
+            :disabled="boilControlDisabled"
+            @update:model-value="setBoilPowerMode" />
+        </v-col>
         <v-col cols="12" md="6">
           <v-slider
             v-model="boilPowerPercent"
@@ -1105,11 +1188,11 @@ const labelTargetTemp = computed(() => {
             max="100"
             step="1"
             thumb-label="always"
-            :disabled="boilControlDisabled"
+            :disabled="boilControlDisabled || !boilPowerManualOverride"
             @update:model-value="boilPowerDirty = true"
             @end="saveBoilPower" />
         </v-col>
-        <v-col cols="12" md="4">
+        <v-col cols="12" md="2">
           <v-btn
             class="mt-2"
             block

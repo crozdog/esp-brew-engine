@@ -87,6 +87,9 @@ private:
     static void chirp(void *arg);
     static void safetyAlarmLoop(void *arg);
     static void boilAdditionAlarmLoop(void *arg);
+    static void scheduledStartLoop(void *arg);
+    static void pidAutoTuneLoop(void *arg);
+    static void sendStrikeReadyNotification(void *arg);
 
     void readTempSensorSettings();
     void detectOnewireTemperatureSensors();
@@ -112,11 +115,16 @@ private:
     void togglePause();
     bool canAdvanceScheduleStep() const;
     bool advanceScheduleStep();
+    void togglePump();
+    string armScheduledStart(const json &data);
     void loadSchedule();
     void recalculateScheduleAfterOverTime();
     void updateBoilAdditionAlerts(uint16_t scheduleStepIndex, bool isBoil, system_clock::time_point now);
     void acknowledgeBoilAdditionAlerts();
     json getBoilAdditionsJson();
+    bool differentialGuardActive() const;
+    void updateStepPump(const ExecutionStep *step);
+    void confirmDoughIn();
     void stop();
     void logRemote(const string &message);
     void addDefaultHeaters();
@@ -185,6 +193,10 @@ private:
     float dryRunNoRiseMinC = 0.2f;
     uint16_t dryRunNoRiseTimeSec = 180;
     uint8_t dryRunNoRiseMaxTempC = 95;
+    float probeDifferentialLimitC = 3.5f;
+    float batchVolumeLitres = 40.0f;
+    string timezone = "AEST-10";
+    string ntfyTopic;
 
     // execution
     bool run = false;
@@ -206,6 +218,8 @@ private:
     uint8_t highDutyElementCount = 0;
     bool highDutyMonitoring = false;
     std::deque<std::pair<steady_clock::time_point, float>> highDutyTempHistory;
+    std::deque<std::pair<steady_clock::time_point, float>> thermalTempHistory;
+    std::atomic<float> thermalRateCPerMinute{0};
     steady_clock::time_point boilSoftStartStartedAt;
     bool boilSoftStartActive = false;
 
@@ -225,6 +239,34 @@ private:
     std::atomic<bool> boilStepActive{false};
     std::atomic<uint16_t> currentBoilStepIndex{0};
     std::atomic<uint32_t> remainingBoilSeconds{0};
+    std::atomic<bool> pumpRestInterlock{false};
+    std::atomic<bool> pumpIntervalMode{false};
+    std::atomic<bool> probeDifferentialInterlock{false};
+    std::atomic<bool> stepPumpOverride{false};
+    std::atomic<bool> manualPumpOverrideActive{false};
+    std::atomic<bool> manualPumpOverrideOn{false};
+    std::atomic<bool> pumpIsOn{false};
+    steady_clock::time_point stepPumpCycleStartedAt;
+    uint16_t stepPumpCycleStepIndex = 0;
+    std::atomic<bool> doughInPending{false};
+    std::atomic<uint16_t> doughInStepIndex{0};
+    std::atomic<bool> doughInConfirmed{false};
+    system_clock::time_point doughInWaitStartedAt;
+    std::atomic<bool> delayedStartArmed{false};
+    system_clock::time_point scheduledStartAt;
+    string scheduledScheduleName;
+    string activeHeatingProfile = "auto";
+    std::atomic<bool> boilPowerManualOverride{false};
+    std::string localIpAddress = "";
+    std::atomic<bool> pidAutoTuneActive{false};
+    std::atomic<bool> pidAutoTuneComplete{false};
+    std::atomic<uint8_t> pidAutoTuneCycles{0};
+    float pidAutoTuneSetpointC = 65.0f;
+    std::string pidAutoTuneProfile = "mash";
+    double pidAutoTuneKp = 0;
+    double pidAutoTuneKi = 0;
+    double pidAutoTuneKd = 0;
+    string pidAutoTuneMessage;
 
     string statusText = "Idle";
     std::map<string, MashSchedule *> mashSchedules;
@@ -284,6 +326,7 @@ private:
 
 public:
     BrewEngine(SettingsManager *settingsManager); // constructor
+    void setLocalIpAddress(const string &ipAddress) { this->localIpAddress = ipAddress; } // constructor
     void Init();
 
     string Hostname;

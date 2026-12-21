@@ -1,6 +1,8 @@
 #ifndef _MashStep_H_
 #define _MashStep_H_
 
+#include <algorithm>
+#include <cctype>
 #include <vector>
 #include "nlohmann_json.hpp"
 using namespace std;
@@ -45,6 +47,12 @@ public:
     bool allowBoost;             // if true, we allow boost mode for this step
     bool boil = false;           // if true, use the boil PID profile and heaters
     std::vector<BoilAddition> additions;
+    string pumpMode = "manual";
+    uint16_t pumpOnSeconds = 300;
+    uint16_t pumpOffSeconds = 45;
+    bool holdForConfirmation = false;
+    string heatingProfile = "auto";
+    string timerStartMode = "onTarget";
 
     json to_json()
     {
@@ -64,6 +72,12 @@ public:
             jAdditions.push_back(addition.to_json());
         }
         jStep["additions"] = jAdditions;
+        jStep["pumpMode"] = this->pumpMode;
+        jStep["pumpOnSeconds"] = this->pumpOnSeconds;
+        jStep["pumpOffSeconds"] = this->pumpOffSeconds;
+        jStep["holdForConfirmation"] = this->holdForConfirmation;
+        jStep["heatingProfile"] = this->heatingProfile;
+        jStep["timerStartMode"] = this->timerStartMode;
 
         return jStep;
     }
@@ -109,7 +123,6 @@ public:
                 {
                     continue;
                 }
-
                 int timeRemainingMinutes = additionData["timeRemainingMinutes"].get<int>();
                 if (timeRemainingMinutes < 0 || timeRemainingMinutes > 1440)
                 {
@@ -120,6 +133,32 @@ public:
                 addition.from_json(additionData);
                 this->additions.push_back(addition);
             }
+        }
+
+        this->pumpMode = jsonData.value("pumpMode", string("manual"));
+        if (this->pumpMode != "manual" && this->pumpMode != "continuous" && this->pumpMode != "interval")
+        {
+            this->pumpMode = "manual";
+        }
+        this->pumpOnSeconds = std::clamp<uint16_t>(jsonData.value("pumpOnSeconds", (uint16_t)300), 1, 3600);
+        this->pumpOffSeconds = std::clamp<uint16_t>(jsonData.value("pumpOffSeconds", (uint16_t)45), 1, 3600);
+
+        string stepNameLower = this->name;
+        std::transform(stepNameLower.begin(), stepNameLower.end(), stepNameLower.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        bool defaultDoughInHold = stepNameLower.find("strike") != string::npos ||
+            stepNameLower.find("mash-in") != string::npos ||
+            stepNameLower.find("mash in") != string::npos;
+        this->holdForConfirmation = jsonData.value("holdForConfirmation", defaultDoughInHold);
+        this->heatingProfile = jsonData.value("heatingProfile", string("auto"));
+        if (this->heatingProfile != "auto" && this->heatingProfile != "gentle" && this->heatingProfile != "boil")
+        {
+            this->heatingProfile = "auto";
+        }
+        this->timerStartMode = jsonData.value("timerStartMode", string("onTarget"));
+        if (this->timerStartMode != "onTarget" && this->timerStartMode != "immediate")
+        {
+            this->timerStartMode = "onTarget";
         }
     }
 

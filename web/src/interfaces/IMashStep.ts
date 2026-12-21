@@ -10,6 +10,12 @@ export interface IMashStep {
   allowBoost: boolean;
   boil: boolean;
   additions: Array<IBoilAddition>;
+  pumpMode: "manual" | "continuous" | "interval";
+  pumpOnSeconds: number;
+  pumpOffSeconds: number;
+  holdForConfirmation: boolean;
+  heatingProfile: "auto" | "gentle" | "boil";
+  timerStartMode: "onTarget" | "immediate";
 }
 
 export const defaultMashStep: IMashStep = {
@@ -22,4 +28,10 @@ export const defaultMashStep: IMashStep = {
   allowBoost: false,
   boil: false,
   additions: [],
+  pumpMode: "manual",
+  pumpOnSeconds: 300,
+  pumpOffSeconds: 45,
+  holdForConfirmation: false,
+  heatingProfile: "auto",
+  timerStartMode: "onTarget",
 };

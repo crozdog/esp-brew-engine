@@ -30,4 +30,8 @@ export interface ISystemSettings {
   dryRunNoRiseMinC: number;
   dryRunNoRiseTimeSec: number;
   dryRunNoRiseMaxTempC: number;
+  probeDifferentialLimitC: number;
+  batchVolumeLitres: number;
+  timezone: string;
+  ntfyTopic: string;
 }

@@ -18,6 +18,13 @@ public:
     bool allowBoost;
     bool boil = false;
     uint16_t scheduleStepIndex = 0;
+    string name;
+    string pumpMode = "manual";
+    uint16_t pumpOnSeconds = 300;
+    uint16_t pumpOffSeconds = 45;
+    bool holdForConfirmation = false;
+    string heatingProfile = "auto";
+    string timerStartMode = "onTarget";
 
     json to_json()
     {
@@ -29,6 +36,14 @@ public:
         jStep["extendIfNeeded"] = this->extendIfNeeded;
         jStep["allowBoost"] = this->allowBoost;
         jStep["boil"] = this->boil;
+        jStep["scheduleStepIndex"] = this->scheduleStepIndex;
+        jStep["name"] = this->name;
+        jStep["pumpMode"] = this->pumpMode;
+        jStep["pumpOnSeconds"] = this->pumpOnSeconds;
+        jStep["pumpOffSeconds"] = this->pumpOffSeconds;
+        jStep["holdForConfirmation"] = this->holdForConfirmation;
+        jStep["heatingProfile"] = this->heatingProfile;
+        jStep["timerStartMode"] = this->timerStartMode;
 
         return jStep;
     };

@@ -106,6 +106,12 @@ const parseBeer = (beerToImport: Element) => {
         allowBoost: allowBoost,
         boil: false,
         additions: [],
+        pumpMode: "manual",
+        pumpOnSeconds: 300,
+        pumpOffSeconds: 45,
+        holdForConfirmation: /strike|mash[- ]in/i.test(stepName),
+        heatingProfile: "auto",
+        timerStartMode: "onTarget",
       };
       beer.mashSteps.push(mashStep);
 
@@ -209,6 +215,12 @@ const parseBeer = (beerToImport: Element) => {
       alerted: false,
       acknowledged: false,
     })),
+    pumpMode: "manual",
+    pumpOnSeconds: 300,
+    pumpOffSeconds: 45,
+    holdForConfirmation: false,
+    heatingProfile: "boil",
+    timerStartMode: "onTarget",
   };
   beer.boilSteps.push(boilStep);
 
@@ -450,6 +462,12 @@ const parseBrewfatherRecipe = (recipe: Record<string, unknown>) => {
       allowBoost: beer.mashSteps.length === 0,
       boil: false,
       additions: [],
+      pumpMode: "manual",
+      pumpOnSeconds: 300,
+      pumpOffSeconds: 45,
+      holdForConfirmation: /strike|mash[- ]in/i.test(readString(value.name) ?? ""),
+      heatingProfile: "auto",
+      timerStartMode: "onTarget",
     });
   });
 
@@ -465,6 +483,12 @@ const parseBrewfatherRecipe = (recipe: Record<string, unknown>) => {
     allowBoost: true,
     boil: true,
     additions: [],
+    pumpMode: "manual",
+    pumpOnSeconds: 300,
+    pumpOffSeconds: 45,
+    holdForConfirmation: false,
+    heatingProfile: "boil",
+    timerStartMode: "onTarget",
   };
 
   const addIngredient = (item: Record<string, unknown>, kind: "hop" | "misc") => {

@@ -1,3 +1,9 @@
+# Version 1.7.1
+- Added independent Mash / Step Hold and Boil / High-Temp PID profiles with side-by-side settings and profile-specific auto-tune.
+- Added the Auto PID / Manual Boil Power selector while retaining boil soft-start and power caps.
+- Added interval-pump and probe-differential heating interlocks, scheduled starts and dough-in confirmation, and 20×4 LCD status improvements.
+- Extended configuration backups with named PID profiles while retaining legacy backup restore support.
+
 # Version 1.5.0
 - Added I18n Translation system.
 - Added Translations (de,nl).

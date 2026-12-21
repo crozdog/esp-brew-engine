@@ -7,7 +7,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include "esp_rom_sys.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
 
 using namespace std;
 using json = nlohmann::json;
@@ -247,20 +251,94 @@ void BrewEngine::displayLoop(void *arg)
 
 	while (instance->run)
 	{
-		char scale = instance->temperatureScale == Fahrenheit ? 'F' : 'C';
-		float current = std::isfinite(instance->temperature) ? instance->temperature : 0.0f;
-		float target = std::isfinite(instance->targetTemperature) ? instance->targetTemperature : 0.0f;
-		if (instance->schedulePaused)
+		const float currentC = toCelsius(instance->temperature, instance->temperatureScale);
+		const float targetC = toCelsius(instance->targetTemperature, instance->temperatureScale);
+		const float rateCPerMinute = instance->thermalRateCPerMinute.load();
+
+		const ExecutionStep *step = nullptr;
+		auto currentStep = instance->executionSteps.find(instance->currentMashStep);
+		if (currentStep != instance->executionSteps.end())
 		{
-			snprintf(oneLine, sizeof(oneLine), "PAUSED");
+			step = currentStep->second;
+		}
+		if (instance->delayedStartArmed)
+		{
+			const time_t armedTime = system_clock::to_time_t(instance->scheduledStartAt);
+			struct tm localTime = {};
+			localtime_r(&armedTime, &localTime);
+			snprintf(oneLine, sizeof(oneLine), "ARMED %02d:%02d", localTime.tm_hour, localTime.tm_min);
+		}
+		else if (instance->doughInPending)
+		{
+			snprintf(oneLine, sizeof(oneLine), "HOLD: DOUGH-IN?");
+		}
+		else if (step)
+		{
+			const auto remaining = duration_cast<seconds>(step->time - system_clock::now()).count();
+			if (instance->schedulePaused)
+			{
+				snprintf(oneLine, sizeof(oneLine), "PAUSED %-11.11s", step->name.c_str());
+			}
+			else
+			{
+				const unsigned int displayStepIndex = std::min<uint16_t>(99, step->scheduleStepIndex);
+				const unsigned int displayMinutes = (unsigned int)std::min<int64_t>(999, std::max<int64_t>(0, remaining) / 60);
+				const unsigned int displaySeconds = (unsigned int)(std::max<int64_t>(0, remaining) % 60);
+				snprintf(oneLine, sizeof(oneLine), "%02u %-8.8s %03u:%02u",
+					displayStepIndex, step->name.c_str(), displayMinutes, displaySeconds);
+			}
 		}
 		else
 		{
-			snprintf(oneLine, sizeof(oneLine), "%-7.7s   Set %3.1f%c", instance->controlRun ? "Running" : "Stopped", target, /*(char)0xDF,*/ scale);
+			snprintf(oneLine, sizeof(oneLine), "IDLE %-14.14s", instance->selectedMashScheduleName.c_str());
 		}
-		snprintf(twoLine, sizeof(twoLine), "Out:%4u%% Act %3.1f%c", (unsigned int)instance->pidOutput, current, /*(char)0xDF,*/ scale);
-		snprintf(threeLine, sizeof(threeLine), "Stir: %-14.14s", instance->stirStatusText.c_str());
-		snprintf(fourLine, sizeof(fourLine), "Schd: %-14.14s", instance->selectedMashScheduleName.c_str());
+
+		snprintf(twoLine, sizeof(twoLine), "%.1f/%.1fC %+4.1fC/m", currentC, targetC, rateCPerMinute);
+		uint8_t firstDuty = 0;
+		uint8_t secondDuty = 0;
+		for (const auto &heater : instance->heaters)
+		{
+			if (heater->pinNr == GPIO_NUM_32) firstDuty = heater->burnTime;
+			if (heater->pinNr == GPIO_NUM_33) secondDuty = heater->burnTime;
+		}
+		const char *pumpState = instance->pumpIntervalMode ? "CYC" :
+			(instance->pumpIsOn ? "ON" : "OFF");
+		snprintf(threeLine, sizeof(threeLine), "H1:%u%%H2:%u%%P:%s",
+			firstDuty, secondDuty, pumpState);
+		if (instance->boilAdditionAlertActive)
+		{
+			string additionName = "ALERT";
+			{
+				std::lock_guard<std::mutex> lock(instance->boilAdditionMutex);
+				auto activeAddition = std::find_if(instance->runtimeBoilAdditions.begin(),
+					instance->runtimeBoilAdditions.end(), [](const BrewEngine::RuntimeBoilAddition &addition)
+					{
+						return addition.alerted && !addition.acknowledged;
+					});
+				if (activeAddition != instance->runtimeBoilAdditions.end())
+				{
+					additionName = activeAddition->name;
+				}
+			}
+			snprintf(fourLine, sizeof(fourLine), ">> ADD: %.8s <<", additionName.c_str());
+		}
+		else if (instance->safetyTripLatched)
+		{
+			snprintf(fourLine, sizeof(fourLine), "SAFETY: %.12s", instance->safetyTripReason.c_str());
+		}
+		else if (instance->pidAutoTuneActive)
+		{
+			snprintf(fourLine, sizeof(fourLine), "PID TUNE %u/5", instance->pidAutoTuneCycles.load());
+		}
+		else if (instance->controlRun && instance->probeDifferentialInterlock)
+		{
+			snprintf(fourLine, sizeof(fourLine), "PROBE SPREAD HOLD");
+		}
+		else
+		{
+			snprintf(fourLine, sizeof(fourLine), "%-20.20s",
+				instance->controlRun ? instance->selectedMashScheduleName.c_str() : instance->localIpAddress.c_str());
+		}
 
 		if (instance->displayWriteLine(0, oneLine) != ESP_OK ||
 			instance->displayWriteLine(1, twoLine) != ESP_OK ||
@@ -270,7 +348,7 @@ void BrewEngine::displayLoop(void *arg)
 			ESP_LOGW(TAG, "Failed to update display");
 		}
 
-		vTaskDelay(pdMS_TO_TICKS(1000));
+		vTaskDelay(pdMS_TO_TICKS(500));
 	}
 
 	vTaskDelete(NULL);
@@ -401,26 +479,17 @@ void BrewEngine::buttonLoop(void *arg)
 	{
 		if (pressed(stirButton))
 		{
-			if (instance->stirRun)
-			{
-				ESP_LOGI(TAG, "Stir stopped by button");
-				instance->stopStir();
-			}
-			else
-			{
-				ESP_LOGI(TAG, "Stir started by button");
-				json stirConfig = {
-					{"max", instance->stirTimeSpan},
-					{"intervalStart", instance->stirIntervalStart},
-					{"intervalStop", instance->stirIntervalStop},
-				};
-				instance->startStir(stirConfig);
-			}
+			instance->togglePump();
 		}
 
 		if (pressed(scheduleButton))
 		{
-			if (instance->controlRun)
+			if (instance->delayedStartArmed)
+			{
+				ESP_LOGI(TAG, "Scheduled start cancelled by button");
+				instance->stop();
+			}
+			else if (instance->controlRun)
 			{
 				ESP_LOGI(TAG, "Schedule stopped by button");
 				instance->stop();
@@ -470,6 +539,10 @@ void BrewEngine::buttonLoop(void *arg)
 			{
 				advanceAlertDuringPress = true;
 				instance->acknowledgeBoilAdditionAlerts();
+			}
+			else if (!advanceAlertDuringPress && instance->doughInPending.load())
+			{
+				instance->confirmDoughIn();
 			}
 			else if (!advanceAlertDuringPress && pressDuration >= pdMS_TO_TICKS(1500))
 			{
@@ -537,6 +610,12 @@ void BrewEngine::readSystemSettings()
 	this->dryRunNoRiseMinC = this->settingsManager->Read("dryRiseC10", (uint16_t)2) / 10.0f;
 	this->dryRunNoRiseTimeSec = this->settingsManager->Read("dryNoRise", (uint16_t)180);
 	this->dryRunNoRiseMaxTempC = this->settingsManager->Read("dryMaxC", (uint8_t)95);
+	this->probeDifferentialLimitC = this->settingsManager->Read("probeDiffC10", (uint16_t)35) / 10.0f;
+	this->batchVolumeLitres = this->settingsManager->Read("batchLitres10", (uint16_t)400) / 10.0f;
+	this->timezone = this->settingsManager->Read("timezone", (string)"AEST-10");
+	this->ntfyTopic = this->settingsManager->Read("ntfyTopic", (string)"");
+	setenv("TZ", this->timezone.c_str(), 1);
+	tzset();
 
 	const auto validRange = [](double value, double minimum, double maximum)
 	{
@@ -577,6 +656,10 @@ void BrewEngine::readSystemSettings()
 		this->dryRunNoRiseTimeSec = 180;
 	if (!validRange(this->dryRunNoRiseMaxTempC, 80.0, 110.0))
 		this->dryRunNoRiseMaxTempC = 95;
+	if (!validRange(this->probeDifferentialLimitC, 0.5, 15.0))
+		this->probeDifferentialLimitC = 3.5f;
+	if (!validRange(this->batchVolumeLitres, 1.0, 1000.0))
+		this->batchVolumeLitres = 40.0f;
 
 	if (this->settingsManager->Read("safetyTrip", false))
 	{
@@ -622,6 +705,8 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 		{"dryRunNoRiseMinC", {0.1, 5.0}},
 		{"dryRunNoRiseTimeSec", {60.0, 600.0}},
 		{"dryRunNoRiseMaxTempC", {80.0, 110.0}},
+		{"probeDifferentialLimitC", {0.5, 15.0}},
+		{"batchVolumeLitres", {1.0, 1000.0}},
 	};
 
 	for (const auto &[key, range] : safetyRanges)
@@ -659,6 +744,26 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 	if (requestedMinC >= requestedMaxC)
 	{
 		return "Probe minimum temperature must be below its maximum.";
+	}
+	string requestedTimezone;
+	string requestedNtfyTopic;
+	if (config.contains("timezone"))
+	{
+		if (!config["timezone"].is_string())
+			return "Timezone must be a POSIX timezone string.";
+		requestedTimezone = config["timezone"].get<string>();
+		if (requestedTimezone.empty() || requestedTimezone.size() > 64 ||
+			requestedTimezone.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-:,.") != string::npos)
+			return "Timezone contains invalid characters.";
+	}
+	if (config.contains("ntfyTopic"))
+	{
+		if (!config["ntfyTopic"].is_string())
+			return "ntfy topic must be a string.";
+		requestedNtfyTopic = config["ntfyTopic"].get<string>();
+		if (requestedNtfyTopic.size() > 64 ||
+			requestedNtfyTopic.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
+			return "ntfy topic may contain only letters, numbers, underscores, and hyphens.";
 	}
 
 	const auto writeUint8 = [this, &config](const char *key, const char *storageKey, uint8_t &setting)
@@ -712,6 +817,21 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 	writeTenths("dryRunNoRiseMinC", "dryRiseC10", this->dryRunNoRiseMinC);
 	writeUint16("dryRunNoRiseTimeSec", "dryNoRise", this->dryRunNoRiseTimeSec);
 	writeUint8("dryRunNoRiseMaxTempC", "dryMaxC", this->dryRunNoRiseMaxTempC);
+	writeTenths("probeDifferentialLimitC", "probeDiffC10", this->probeDifferentialLimitC);
+	writeTenths("batchVolumeLitres", "batchLitres10", this->batchVolumeLitres);
+
+	if (config.contains("timezone"))
+	{
+		this->timezone = requestedTimezone;
+		this->settingsManager->Write("timezone", this->timezone);
+		setenv("TZ", this->timezone.c_str(), 1);
+		tzset();
+	}
+	if (config.contains("ntfyTopic"))
+	{
+		this->ntfyTopic = requestedNtfyTopic;
+		this->settingsManager->Write("ntfyTopic", this->ntfyTopic);
+	}
 
 	if (!config["onewirePin"].is_null() && config["onewirePin"].is_number())
 	{
@@ -1576,6 +1696,10 @@ void BrewEngine::detectOnewireTemperatureSensors()
 
 void BrewEngine::start()
 {
+	if (this->delayedStartArmed)
+	{
+		return;
+	}
 	if (this->safetyTripLatched)
 	{
 		ESP_LOGW(TAG, "Cannot start while a safety trip is latched");
@@ -1591,8 +1715,17 @@ void BrewEngine::start()
 		this->boostStatus = Off;
 		this->overrideTargetTemperature = std::nullopt;
 		this->boilSecondElementEnabled = false;
+		this->boilPowerManualOverride = false;
 		this->boilSoftStartActive = false;
 		this->highDutyMonitoring = false;
+		this->doughInPending = false;
+		this->doughInConfirmed = false;
+		this->manualPumpOverrideActive = false;
+		this->pumpIsOn = false;
+		if (this->stir_PIN > GPIO_NUM_0)
+		{
+			gpio_set_level(this->stir_PIN, this->gpioLow);
+		}
 		// clear old temp log
 		this->tempLog.clear();
 
@@ -1657,7 +1790,8 @@ void BrewEngine::loadSchedule()
 	this->executionSteps.clear();
 
 	this->currentExecutionStep = 0;
-	this->boilRun = schedule->steps.empty() ? schedule->boil : schedule->steps.front()->boil;
+	this->boilRun = schedule->steps.empty() ? schedule->boil :
+		(schedule->steps.front()->boil || schedule->steps.front()->heatingProfile == "boil");
 	int stepIndex = 0;
 	std::vector<RuntimeBoilAddition> newRuntimeBoilAdditions;
 
@@ -1689,7 +1823,7 @@ void BrewEngine::loadSchedule()
 			boilRampMinutes = 1;
 		}
 		auto boilStartTime = prevTime + seconds(boilRampMinutes > 0 ? boilRampMinutes * 60 : 10);
-		if (step->boil)
+		if (step->boil || step->heatingProfile == "boil")
 		{
 			auto boilEndTime = boilStartTime + minutes(step->time);
 			for (const auto &addition : step->additions)
@@ -1755,8 +1889,14 @@ void BrewEngine::loadSchedule()
 				execStep->time = executionStepTime;
 				execStep->temperature = subStepTemp;
 				execStep->extendIfNeeded = false;
-				execStep->boil = step->boil;
+				execStep->boil = step->boil || step->heatingProfile == "boil";
 				execStep->scheduleStepIndex = scheduleStepIndex;
+				execStep->name = step->name;
+				execStep->pumpMode = step->pumpMode;
+				execStep->pumpOnSeconds = step->pumpOnSeconds;
+				execStep->pumpOffSeconds = step->pumpOffSeconds;
+				execStep->heatingProfile = step->heatingProfile;
+				execStep->timerStartMode = step->timerStartMode;
 
 				if (step->allowBoost && this->boostModeUntil > 0)
 				{
@@ -1770,7 +1910,7 @@ void BrewEngine::loadSchedule()
 				// set extend if needed on last step if configured
 				if (j == (subStepsInStep - 1) && step->extendStepTimeIfNeeded)
 				{
-					execStep->extendIfNeeded = true;
+					execStep->extendIfNeeded = step->timerStartMode != "immediate";
 				}
 
 				float diff = abs(subStepTemp - prevStepTemp);
@@ -1802,9 +1942,15 @@ void BrewEngine::loadSchedule()
 			auto execStep = new ExecutionStep();
 			execStep->time = stepEndTime;
 			execStep->temperature = (float)step->temperature;
-			execStep->extendIfNeeded = step->extendStepTimeIfNeeded;
-			execStep->boil = step->boil;
+			execStep->extendIfNeeded = step->extendStepTimeIfNeeded && step->timerStartMode != "immediate";
+			execStep->boil = step->boil || step->heatingProfile == "boil";
 			execStep->scheduleStepIndex = scheduleStepIndex;
+			execStep->name = step->name;
+			execStep->pumpMode = step->pumpMode;
+			execStep->pumpOnSeconds = step->pumpOnSeconds;
+			execStep->pumpOffSeconds = step->pumpOffSeconds;
+			execStep->heatingProfile = step->heatingProfile;
+			execStep->timerStartMode = step->timerStartMode;
 
 			this->executionSteps.insert(std::make_pair(stepIndex, execStep));
 
@@ -1826,8 +1972,15 @@ void BrewEngine::loadSchedule()
 		holdStep->time = holdEndTime;
 		holdStep->temperature = (float)step->temperature;
 		holdStep->extendIfNeeded = false;
-		holdStep->boil = step->boil;
+		holdStep->boil = step->boil || step->heatingProfile == "boil";
 		holdStep->scheduleStepIndex = scheduleStepIndex;
+		holdStep->name = step->name;
+		holdStep->pumpMode = step->pumpMode;
+		holdStep->pumpOnSeconds = step->pumpOnSeconds;
+		holdStep->pumpOffSeconds = step->pumpOffSeconds;
+		holdStep->holdForConfirmation = step->holdForConfirmation;
+		holdStep->heatingProfile = step->heatingProfile;
+		holdStep->timerStartMode = step->timerStartMode;
 
 		this->executionSteps.insert(std::make_pair(stepIndex, holdStep));
 		stepIndex++;
@@ -2037,6 +2190,14 @@ void BrewEngine::recalculateScheduleAfterOverTime()
 
 void BrewEngine::stop()
 {
+	this->delayedStartArmed = false;
+	this->doughInPending = false;
+	this->doughInConfirmed = false;
+	this->pumpRestInterlock = false;
+	this->stepPumpOverride = false;
+	this->pumpIntervalMode = false;
+	this->manualPumpOverrideActive = false;
+	this->pumpIsOn = false;
 	if (this->schedulePaused && this->stirRun)
 	{
 		this->stopStir();
@@ -2051,6 +2212,120 @@ void BrewEngine::stop()
 	this->boilStepActive = false;
 	this->currentBoilStepIndex = 0;
 	this->remainingBoilSeconds = 0;
+	if (this->stir_PIN > GPIO_NUM_0)
+	{
+		gpio_set_level(this->stir_PIN, this->gpioLow);
+	}
+	this->pumpIsOn = false;
+	this->stirRun = false;
+	this->stirStatusText = "Idle";
+}
+
+string BrewEngine::armScheduledStart(const json &data)
+{
+	if (this->controlRun || this->delayedStartArmed)
+	{
+		return "A schedule is already running or armed.";
+	}
+	if (data.contains("startMode") && !data["startMode"].is_string())
+	{
+		return "Start mode must be a string.";
+	}
+	const string mode = data.value("startMode", string("now"));
+	if (mode == "now")
+	{
+		this->delayedStartArmed = false;
+		this->start();
+		return "";
+	}
+
+	if (mode != "startAt" && mode != "readyAt")
+	{
+		return "Unknown schedule start mode.";
+	}
+	if (!data.contains("startTime") || !data["startTime"].is_string())
+	{
+		return "A local start time in HH:MM format is required.";
+	}
+
+	const string timeText = data["startTime"].get<string>();
+	int hour = -1;
+	int minute = -1;
+	char trailing = '\0';
+	if (timeText.size() != 5 || timeText[2] != ':' ||
+		sscanf(timeText.c_str(), "%2d:%2d%c", &hour, &minute, &trailing) != 2 ||
+		hour < 0 || hour > 23 || minute < 0 || minute > 59)
+	{
+		return "Start time must use HH:MM format.";
+	}
+
+	const auto now = system_clock::now();
+	const time_t nowTime = system_clock::to_time_t(now);
+	struct tm localTime = {};
+	localtime_r(&nowTime, &localTime);
+	if (localTime.tm_year < (2024 - 1900))
+	{
+		return "Time is not synchronized yet. Wait for NTP before scheduling a start.";
+	}
+	localTime.tm_hour = hour;
+	localTime.tm_min = minute;
+	localTime.tm_sec = 0;
+	time_t requestedTime = mktime(&localTime);
+	if (requestedTime <= nowTime)
+	{
+		localTime.tm_mday += 1;
+		requestedTime = mktime(&localTime);
+	}
+
+	system_clock::time_point scheduledTime = system_clock::from_time_t(requestedTime);
+	if (mode == "readyAt")
+	{
+		auto schedule = this->mashSchedules.find(this->selectedMashScheduleName);
+		if (schedule == this->mashSchedules.end() || schedule->second->steps.empty())
+		{
+			return "Select a schedule with at least one step before choosing Ready At.";
+		}
+		const float targetC = toCelsius((float)schedule->second->steps.front()->temperature, this->temperatureScale);
+		const float currentC = toCelsius(this->temperature, this->temperatureScale);
+		const float energyKwh = this->batchVolumeLitres * 4.186f * std::max(0.0f, targetC - currentC) / 3600.0f;
+		const auto leadTime = seconds((int64_t)std::ceil(energyKwh / (4.4f * 0.85f) * 3600.0f));
+		scheduledTime -= leadTime;
+		if (scheduledTime < now)
+		{
+			return "There is not enough lead time to reach the strike temperature by the selected ready time.";
+		}
+	}
+
+	this->scheduledStartAt = scheduledTime;
+	this->scheduledScheduleName = this->selectedMashScheduleName;
+	this->delayedStartArmed = true;
+	this->statusText = "Armed";
+	if (xTaskCreate(&BrewEngine::scheduledStartLoop, "scheduled_start", 3072, this, 5, NULL) != pdPASS)
+	{
+		this->delayedStartArmed = false;
+		this->statusText = "Idle";
+		return "Could not start the scheduled-start timer.";
+	}
+	return "";
+}
+
+void BrewEngine::scheduledStartLoop(void *arg)
+{
+	BrewEngine *instance = (BrewEngine *)arg;
+	while (instance->run && instance->delayedStartArmed)
+	{
+		const auto now = system_clock::now();
+		if (now >= instance->scheduledStartAt)
+		{
+			instance->selectedMashScheduleName = instance->scheduledScheduleName;
+			instance->delayedStartArmed = false;
+			instance->start();
+			vTaskDelete(NULL);
+			return;
+		}
+		vTaskDelay(pdMS_TO_TICKS(1000));
+	}
+	vTaskDelete(NULL);
 }
 
 void BrewEngine::togglePause()
@@ -2085,6 +2360,7 @@ void BrewEngine::togglePause()
 		if (this->stir_PIN)
 		{
 			gpio_set_level(this->stir_PIN, this->gpioLow);
+			this->pumpIsOn = false;
 		}
 		if (this->stirRun)
 		{
@@ -2097,6 +2373,14 @@ void BrewEngine::togglePause()
 
 	auto resumedAt = std::chrono::system_clock::now();
 	auto pauseDuration = resumedAt - this->pauseStartedAt;
+	if (this->doughInPending)
+	{
+		this->doughInWaitStartedAt += pauseDuration;
+	}
+	if (this->stepPumpOverride)
+	{
+		this->stepPumpCycleStartedAt += duration_cast<steady_clock::duration>(pauseDuration);
+	}
 	for (auto &[stepIndex, step] : this->executionSteps)
 	{
 		if (stepIndex >= this->currentMashStep)
@@ -2200,6 +2484,8 @@ bool BrewEngine::advanceScheduleStep()
 	}
 
 	this->currentMashStep = nextStep->first;
+	this->doughInPending = false;
+	this->doughInConfirmed = false;
 	this->inOverTime = false;
 	this->boostStatus = Off;
 	this->overrideTargetTemperature = std::nullopt;
@@ -2213,6 +2499,108 @@ bool BrewEngine::advanceScheduleStep()
 	}
 
 	return true;
+}
+
+void BrewEngine::togglePump()
+{
+	if (this->stir_PIN <= GPIO_NUM_0)
+	{
+		ESP_LOGW(TAG, "Pump relay is not configured");
+		return;
+	}
+
+	const bool nextState = !this->pumpIsOn.load();
+	this->manualPumpOverrideOn = nextState;
+	this->manualPumpOverrideActive = true;
+	this->pumpIsOn = nextState;
+	this->stirRun = false;
+	this->stirStatusText = nextState ? "Running" : "Idle";
+	gpio_set_level(this->stir_PIN, nextState ? this->gpioHigh : this->gpioLow);
+	this->resetPitTime = true;
+}
+
+void BrewEngine::updateStepPump(const ExecutionStep *step)
+{
+	if (this->stir_PIN <= GPIO_NUM_0)
+	{
+		this->pumpRestInterlock = false;
+		this->stepPumpOverride = false;
+		return;
+	}
+
+	const bool stepMode = step != nullptr && step->pumpMode != "manual";
+	this->stepPumpOverride = stepMode;
+	this->pumpIntervalMode = stepMode && step->pumpMode == "interval";
+
+	bool pumpOn = false;
+	bool restPhase = false;
+	if (this->manualPumpOverrideActive)
+	{
+		pumpOn = this->manualPumpOverrideOn;
+		restPhase = stepMode && step->pumpMode == "interval" && !pumpOn;
+	}
+	else if (stepMode)
+	{
+		if (this->stepPumpCycleStepIndex != step->scheduleStepIndex)
+		{
+			this->stepPumpCycleStepIndex = step->scheduleStepIndex;
+			this->stepPumpCycleStartedAt = steady_clock::now();
+		}
+
+		if (step->pumpMode == "continuous")
+		{
+			pumpOn = true;
+		}
+		else
+		{
+			const auto cycleLength = seconds((uint32_t)step->pumpOnSeconds + step->pumpOffSeconds);
+			const auto elapsed = duration_cast<seconds>(steady_clock::now() - this->stepPumpCycleStartedAt);
+			const auto phase = cycleLength.count() > 0 ? elapsed.count() % cycleLength.count() : 0;
+			pumpOn = phase < step->pumpOnSeconds;
+			restPhase = !pumpOn;
+		}
+	}
+	else if (this->stirRun)
+	{
+		pumpOn = this->pumpIsOn.load();
+	}
+
+	this->pumpRestInterlock = stepMode && step->pumpMode == "interval" && restPhase;
+	this->pumpIsOn = pumpOn;
+	if (stepMode || this->manualPumpOverrideActive)
+	{
+		gpio_set_level(this->stir_PIN, pumpOn ? this->gpioHigh : this->gpioLow);
+		this->stirStatusText = pumpOn ? "Running" : (this->pumpRestInterlock ? "Rest" : "Idle");
+	}
+}
+
+bool BrewEngine::differentialGuardActive() const
+{
+	float minimumC = std::numeric_limits<float>::max();
+	float maximumC = std::numeric_limits<float>::lowest();
+	uint8_t validProbes = 0;
+	for (const auto &[sensorId, sensor] : this->sensors)
+	{
+		(void)sensorId;
+		if (!sensor->useForControl || !sensor->connected || !sensor->validReading)
+		{
+			continue;
+		}
+		const float sensorC = toCelsius(sensor->lastTemp, this->temperatureScale);
+		minimumC = std::min(minimumC, sensorC);
+		maximumC = std::max(maximumC, sensorC);
+		validProbes++;
+	}
+
+	return validProbes >= 2 && maximumC - minimumC > this->probeDifferentialLimitC;
+}
+
+void BrewEngine::confirmDoughIn()
+{
+	if (this->doughInPending)
+	{
+		this->doughInConfirmed = true;
+	}
 }
 
 void BrewEngine::startStir(const json &stirConfig)
@@ -2260,6 +2648,7 @@ void BrewEngine::stopStir()
 
 	// stop at once
 	gpio_set_level(this->stir_PIN, this->gpioLow);
+	this->pumpIsOn = false;
 
 	this->stirStatusText = "Idle";
 }
@@ -2270,9 +2659,16 @@ void BrewEngine::stirLoop(void *arg)
 
 	while (instance->run && instance->stirRun)
 	{
+		if (instance->stepPumpOverride || instance->manualPumpOverrideActive)
+		{
+			vTaskDelay(pdMS_TO_TICKS(500));
+			continue;
+		}
+
 		if (instance->schedulePaused)
 		{
 			gpio_set_level(instance->stir_PIN, instance->gpioLow);
+			instance->pumpIsOn = false;
 			vTaskDelay(pdMS_TO_TICKS(1000));
 			continue;
 		}
@@ -2314,6 +2710,7 @@ void BrewEngine::stirLoop(void *arg)
 			}
 		}
 
+		instance->pumpIsOn = gpio_get_level(instance->stir_PIN) == instance->gpioHigh;
 		vTaskDelay(pdMS_TO_TICKS(1000));
 	}
 
@@ -2483,6 +2880,8 @@ void BrewEngine::readLoop(void *arg)
 		if (nrOfSensors == 0)
 		{
 			instance->temperature = 0;
+			instance->thermalTempHistory.clear();
+			instance->thermalRateCPerMinute = 0;
 			instance->monitorSafety();
 			continue;
 		}
@@ -2492,6 +2891,21 @@ void BrewEngine::readLoop(void *arg)
 		ESP_LOGD(TAG, "Avg Temperature: %.2f°", avg);
 
 		instance->temperature = avg;
+		instance->probeDifferentialInterlock = instance->differentialGuardActive();
+		const float currentTempC = toCelsius(avg, instance->temperatureScale);
+		instance->thermalTempHistory.emplace_back(now, currentTempC);
+		while (instance->thermalTempHistory.size() > 1 &&
+			instance->thermalTempHistory.front().first <= now - seconds(60))
+		{
+			instance->thermalTempHistory.pop_front();
+		}
+		if (instance->thermalTempHistory.size() >= 2)
+		{
+			const auto &first = instance->thermalTempHistory.front();
+			const auto elapsed = duration_cast<seconds>(now - first.first).count();
+			if (elapsed > 0)
+				instance->thermalRateCPerMinute = (currentTempC - first.second) * 60.0f / (float)elapsed;
+		}
 		instance->monitorSafety();
 
 		// when controlrun is true we need to keep out data
@@ -2605,6 +3019,7 @@ void BrewEngine::tripSafety(const string &reason)
 	}
 
 	this->safetyTripReason = reason;
+	this->pumpIsOn = false;
 	this->settingsManager->Write("safetyReason", reason);
 	this->settingsManager->Write("safetyTrip", true);
 	ESP_LOGE(TAG, "Safety trip: %s", reason.c_str());
@@ -2620,7 +3035,7 @@ void BrewEngine::monitorSafety()
 	const auto now = steady_clock::now();
 	const float currentTempC = toCelsius(this->temperature, this->temperatureScale);
 
-	if (!this->controlRun || this->schedulePaused || !this->controlProbesHealthy())
+	if ((!this->controlRun && !this->pidAutoTuneActive) || this->schedulePaused || !this->controlProbesHealthy())
 	{
 		this->highDutyMonitoring = false;
 		this->highDutyTempHistory.clear();
@@ -2719,17 +3134,30 @@ void BrewEngine::updateHeaterDuty(int outputPercent)
 	{
 		return;
 	}
+	if (this->pumpRestInterlock || this->probeDifferentialInterlock)
+	{
+		return;
+	}
 
 	const bool manualPower = this->manualOverrideOutput.has_value() || this->boostStatus == Rest;
-	const bool fastRamp = this->boostStatus == Boost ||
-		(targetTempC - currentTempC > this->rampThresholdC);
+	const bool fastRamp = this->activeHeatingProfile != "gentle" && (this->boostStatus == Boost ||
+		(targetTempC - currentTempC > this->rampThresholdC));
 
 	if (boilMode)
 	{
 		const auto boilElapsed = duration_cast<minutes>(steady_clock::now() - this->boilSoftStartStartedAt).count();
-		int boilPercent = boilElapsed < this->boilSoftStartDurationMin
-			? this->boilSoftStartPowerPercent
-			: this->boilSteadyPowerPercent;
+		const bool softStart = boilElapsed < this->boilSoftStartDurationMin;
+		int boilPercent = this->boilPowerManualOverride
+			? this->boilSteadyPowerPercent
+			: outputPercent;
+		if (softStart)
+		{
+			boilPercent = std::min(boilPercent, (int)this->boilSoftStartPowerPercent);
+		}
+		else if (!this->boilPowerManualOverride)
+		{
+			boilPercent = std::min(boilPercent, (int)this->boilSteadyPowerPercent);
+		}
 		if (manualPower)
 		{
 			boilPercent = std::min(boilPercent, outputPercent);
@@ -2794,8 +3222,13 @@ void BrewEngine::pidLoop(void *arg)
 {
 	BrewEngine *instance = (BrewEngine *)arg;
 
+	const auto isBoilProfileActive = [instance]()
+	{
+		return instance->boilRun ||
+			toCelsius(instance->temperature, instance->temperatureScale) >= instance->boilTriggerC;
+	};
 	double kP, kI, kD;
-	if (instance->boilRun)
+	if (isBoilProfileActive())
 	{
 		kP = instance->boilkP;
 		kI = instance->boilkI;
@@ -2812,11 +3245,12 @@ void BrewEngine::pidLoop(void *arg)
 	pid.setMin(0);
 	pid.setMax(100);
 	pid.debug = false;
-	bool pidProfileIsBoil = instance->boilRun;
+	bool pidProfileIsBoil = isBoilProfileActive();
 
 	while (instance->run && instance->controlRun)
 	{
-		if (instance->schedulePaused || instance->safetyTripLatched)
+		if (instance->schedulePaused || instance->safetyTripLatched ||
+			instance->pumpRestInterlock || instance->probeDifferentialInterlock)
 		{
 			instance->pidOutput = 0;
 			for (auto &heater : instance->heaters)
@@ -2828,9 +3262,10 @@ void BrewEngine::pidLoop(void *arg)
 			continue;
 		}
 
-		if (instance->boilRun != pidProfileIsBoil)
+		const bool boilProfileIsActive = isBoilProfileActive();
+		if (boilProfileIsActive != pidProfileIsBoil)
 		{
-			pidProfileIsBoil = instance->boilRun;
+			pidProfileIsBoil = boilProfileIsActive;
 			if (pidProfileIsBoil)
 			{
 				pid = PIDController(instance->boilkP, instance->boilkI, instance->boilkD);
@@ -2953,7 +3388,8 @@ void BrewEngine::outputLoop(void *arg)
 
 		for (auto const &heater : instance->heaters)
 		{
-			if (!instance->schedulePaused && !instance->safetyTripLatched && heater->burn)
+			if (!instance->schedulePaused && !instance->safetyTripLatched &&
+				!instance->pumpRestInterlock && !instance->probeDifferentialInterlock && heater->burn)
 			{
 				ESP_LOGD(TAG, "Output %s: On", heater->name.c_str());
 				gpio_set_level(heater->pinNr, instance->gpioHigh);
@@ -2964,7 +3400,8 @@ void BrewEngine::outputLoop(void *arg)
 				gpio_set_level(heater->pinNr, instance->gpioLow);
 			}
 
-			if (instance->safetyTripLatched || instance->schedulePaused)
+			if (instance->safetyTripLatched || instance->schedulePaused ||
+				instance->pumpRestInterlock || instance->probeDifferentialInterlock)
 			{
 				heater->burn = false;
 				heater->burnTime = 0;
@@ -3009,6 +3446,16 @@ void BrewEngine::controlLoop(void *arg)
 
 			auto nextStep = instance->executionSteps.at(nextStepIndex);
 			instance->boilRun = nextStep->boil;
+			instance->activeHeatingProfile = nextStep->heatingProfile;
+			instance->updateStepPump(nextStep);
+			instance->probeDifferentialInterlock = instance->differentialGuardActive();
+			if (nextStep->holdForConfirmation &&
+				instance->doughInStepIndex.load() != nextStep->scheduleStepIndex)
+			{
+				instance->doughInStepIndex = nextStep->scheduleStepIndex;
+				instance->doughInPending = false;
+				instance->doughInConfirmed = false;
+			}
 			instance->updateBoilAdditionAlerts(nextStep->scheduleStepIndex, nextStep->boil, now);
 
 			system_clock::time_point nextAction = nextStep->time;
@@ -3023,6 +3470,62 @@ void BrewEngine::controlLoop(void *arg)
 			else
 			{
 				instance->targetTemperature = nextStep->temperature;
+			}
+
+			if (nextStep->holdForConfirmation &&
+				instance->temperature >= instance->targetTemperature - instance->tempMargin)
+			{
+				if (!instance->doughInPending && !instance->doughInConfirmed)
+				{
+					instance->doughInPending = true;
+					instance->doughInStepIndex = nextStep->scheduleStepIndex;
+					instance->doughInWaitStartedAt = now;
+					if (xTaskCreate(&BrewEngine::chirp, "strike_ready_chirp", 1024, instance, 10, NULL) != pdPASS)
+					{
+						ESP_LOGW(TAG, "Could not start strike-ready chirp");
+					}
+					if (xTaskCreate(&BrewEngine::sendStrikeReadyNotification, "strike_ready_notify", 3072, instance, 4, NULL) != pdPASS)
+					{
+						ESP_LOGW(TAG, "Could not start strike-ready notification");
+					}
+				}
+				if (instance->doughInPending)
+				{
+					if (instance->doughInConfirmed)
+					{
+						const auto waitDuration = now - instance->doughInWaitStartedAt;
+						for (auto &[stepIndex, scheduledStep] : instance->executionSteps)
+						{
+							if (stepIndex >= instance->currentMashStep)
+							{
+								scheduledStep->time += waitDuration;
+							}
+						}
+						for (auto &notification : instance->notifications)
+						{
+							if (!notification->done)
+							{
+								notification->timePoint += waitDuration;
+							}
+						}
+						{
+							std::lock_guard<std::mutex> lock(instance->boilAdditionMutex);
+							for (auto &addition : instance->runtimeBoilAdditions)
+							{
+								addition.boilStartTime += waitDuration;
+								addition.boilEndTime += waitDuration;
+							}
+						}
+						instance->doughInPending = false;
+						instance->doughInConfirmed = false;
+						instance->runningVersion++;
+					}
+					else
+					{
+						vTaskDelay(pdMS_TO_TICKS(250));
+						continue;
+					}
+				}
 			}
 
 			uint secondsToGo = 0;
@@ -3213,6 +3716,222 @@ void BrewEngine::chirp(void *arg)
 	vTaskDelete(NULL);
 }
 
+void BrewEngine::sendStrikeReadyNotification(void *arg)
+{
+	BrewEngine *instance = (BrewEngine *)arg;
+	if (instance->ntfyTopic.empty())
+	{
+		vTaskDelete(NULL);
+		return;
+	}
+
+	const string url = "https://ntfy.sh/" + instance->ntfyTopic;
+	const char *message = "Strike water ready — confirm Dough-In to start mash timer";
+	esp_http_client_config_t config = {};
+	config.url = url.c_str();
+	config.method = HTTP_METHOD_POST;
+	config.timeout_ms = 7000;
+	config.crt_bundle_attach = esp_crt_bundle_attach;
+	esp_http_client_handle_t client = esp_http_client_init(&config);
+	if (client == nullptr)
+	{
+		ESP_LOGE(TAG, "Could not initialize ntfy HTTP client");
+		vTaskDelete(NULL);
+		return;
+	}
+
+	esp_http_client_set_header(client, "Title", "Strike water ready");
+	esp_http_client_set_header(client, "Priority", "high");
+	esp_http_client_set_post_field(client, message, strlen(message));
+	esp_err_t err = esp_http_client_perform(client);
+	if (err != ESP_OK)
+	{
+		ESP_LOGE(TAG, "Strike-ready ntfy notification failed: %s", esp_err_to_name(err));
+	}
+	else
+	{
+		const int statusCode = esp_http_client_get_status_code(client);
+		if (statusCode < 200 || statusCode >= 300)
+		{
+			ESP_LOGE(TAG, "Strike-ready ntfy notification returned HTTP %d", statusCode);
+		}
+		else
+		{
+		}
+	}
+	esp_http_client_cleanup(client);
+	vTaskDelete(NULL);
+}
+
+void BrewEngine::pidAutoTuneLoop(void *arg)
+{
+	BrewEngine *instance = (BrewEngine *)arg;
+	const bool tuningBoilProfile = instance->pidAutoTuneProfile == "boil";
+	Heater *primaryHeater = nullptr;
+	for (const auto &heater : instance->heaters)
+	{
+		if (heater->pinNr == GPIO_NUM_32 &&
+			(tuningBoilProfile ? heater->useForBoil : heater->useForMash))
+		{
+			primaryHeater = heater;
+			break;
+		}
+	}
+	if (primaryHeater == nullptr)
+	{
+		instance->pidAutoTuneMessage = tuningBoilProfile
+			? "SSR 1 is not configured for boil heating."
+			: "SSR 1 is not configured for mash heating.";
+		instance->pidAutoTuneActive = false;
+		instance->pidAutoTuneComplete = false;
+		vTaskDelete(NULL);
+		return;
+	}
+
+	const auto startedAt = steady_clock::now();
+	const float setpointC = instance->pidAutoTuneSetpointC;
+	bool relayOn = toCelsius(instance->temperature, instance->temperatureScale) < setpointC;
+	float peakC = std::numeric_limits<float>::lowest();
+	float troughC = std::numeric_limits<float>::max();
+	std::vector<float> peaks;
+	std::vector<float> troughs;
+	std::vector<steady_clock::time_point> upperCrossings;
+	std::vector<steady_clock::time_point> lowerCrossings;
+	instance->pidAutoTuneMessage = "Relay test is running.";
+
+	while (instance->run && instance->pidAutoTuneActive && !instance->safetyTripLatched)
+	{
+		const float currentC = toCelsius(instance->temperature, instance->temperatureScale);
+		if (!instance->controlProbesHealthy())
+		{
+			instance->pidAutoTuneMessage = "Auto-tune stopped: a control probe is unhealthy.";
+			break;
+		}
+
+		const bool shouldTurnOff = relayOn && currentC >= setpointC + 0.25f;
+		const bool shouldTurnOn = !relayOn && currentC <= setpointC - 0.25f;
+		if (relayOn)
+		{
+			peakC = std::max(peakC, currentC);
+		}
+		else
+		{
+			troughC = std::min(troughC, currentC);
+		}
+
+		if (shouldTurnOff)
+		{
+			relayOn = false;
+			peaks.push_back(peakC);
+			upperCrossings.push_back(steady_clock::now());
+			peakC = std::numeric_limits<float>::lowest();
+		}
+		else if (shouldTurnOn)
+		{
+			relayOn = true;
+			troughs.push_back(troughC);
+			lowerCrossings.push_back(steady_clock::now());
+			troughC = std::numeric_limits<float>::max();
+			instance->pidAutoTuneCycles = (uint8_t)std::min(peaks.size(), troughs.size());
+		}
+
+		const bool allowHeat = relayOn && !instance->probeDifferentialInterlock &&
+			!instance->pumpRestInterlock && !instance->safetyTripLatched &&
+			instance->pidAutoTuneActive;
+		for (const auto &heater : instance->heaters)
+		{
+			const bool primary = heater == primaryHeater;
+			heater->burn = primary && allowHeat;
+			heater->burnTime = heater->burn ? 100 : 0;
+			gpio_set_level(heater->pinNr, heater->burn ? instance->gpioHigh : instance->gpioLow);
+		}
+
+		if (instance->pidAutoTuneCycles >= 5)
+		{
+			break;
+		}
+		if (duration_cast<minutes>(steady_clock::now() - startedAt).count() >= 45)
+		{
+			instance->pidAutoTuneMessage = "Auto-tune stopped after 45 minutes without five stable cycles.";
+			break;
+		}
+		vTaskDelay(pdMS_TO_TICKS(500));
+	}
+
+	for (const auto &heater : instance->heaters)
+	{
+		heater->burn = false;
+		heater->burnTime = 0;
+		gpio_set_level(heater->pinNr, instance->gpioLow);
+	}
+	instance->pidAutoTuneActive = false;
+	if (instance->safetyTripLatched)
+	{
+		instance->pidAutoTuneComplete = false;
+		instance->pidAutoTuneMessage = "Auto-tune stopped by a safety trip.";
+		vTaskDelete(NULL);
+		return;
+	}
+
+	if (peaks.size() >= 4 && troughs.size() >= 4)
+	{
+		const size_t samples = std::min(peaks.size(), troughs.size());
+		float averagePeak = 0;
+		float averageTrough = 0;
+		for (size_t i = 0; i < samples; i++)
+		{
+			averagePeak += peaks[i];
+			averageTrough += troughs[i];
+		}
+		averagePeak /= (float)samples;
+		averageTrough /= (float)samples;
+		const float amplitude = (averagePeak - averageTrough) / 2.0f;
+
+		std::vector<double> periods;
+		for (size_t i = 1; i < upperCrossings.size(); i++)
+		{
+			periods.push_back(duration<double>(upperCrossings[i] - upperCrossings[i - 1]).count());
+		}
+		if (amplitude > 0.05f && !periods.empty())
+		{
+			double ultimatePeriod = 0;
+			for (double period : periods) ultimatePeriod += period;
+			ultimatePeriod /= periods.size();
+			const double ultimateGain = (4.0 * 50.0) / (3.14159265358979323846 * amplitude);
+			const double kp = tuningBoilProfile
+				? 0.7 * ultimateGain
+				: ultimateGain / 2.2;
+			const double ti = (tuningBoilProfile ? 0.4 : 2.2) * ultimatePeriod;
+			const double td = (tuningBoilProfile ? 0.15 : 1.0 / 6.3) * ultimatePeriod;
+			const double sampleSeconds = std::max<uint16_t>(1, instance->pidLoopTime);
+			const double pidUnitsPerC = instance->temperatureScale == Fahrenheit ? 1.8 : 1.0;
+			instance->pidAutoTuneKp = kp / pidUnitsPerC;
+			instance->pidAutoTuneKi = kp * sampleSeconds / (ti * pidUnitsPerC);
+			instance->pidAutoTuneKd = kp * td / (sampleSeconds * pidUnitsPerC);
+			const auto validGain = [](double gain)
+			{
+				return std::isfinite(gain) && gain >= 0.1 && gain <= 6553.5;
+			};
+			instance->pidAutoTuneComplete = validGain(instance->pidAutoTuneKp) &&
+				validGain(instance->pidAutoTuneKi) && validGain(instance->pidAutoTuneKd);
+			instance->pidAutoTuneMessage = instance->pidAutoTuneComplete
+				? "Auto-tune complete. Review and apply the suggested gains."
+				: "Auto-tune gains are outside the controller's supported range.";
+		}
+		else
+		{
+			instance->pidAutoTuneComplete = false;
+			instance->pidAutoTuneMessage = "Auto-tune oscillation was too small to calculate gains.";
+		}
+	}
+	else if (instance->pidAutoTuneMessage.find("Auto-tune stopped") != 0)
+	{
+		instance->pidAutoTuneComplete = false;
+		instance->pidAutoTuneMessage = "Auto-tune ended before four complete cycles.";
+	}
+	vTaskDelete(NULL);
+}
+
 void BrewEngine::safetyAlarmLoop(void *arg)
 {
 	BrewEngine *instance = (BrewEngine *)arg;
@@ -3371,8 +4090,10 @@ string BrewEngine::processCommand(const string &payLoad)
 				{
 					continue;
 				}
-				const bool heaterOn = heater->burn && !this->schedulePaused && !this->safetyTripLatched;
-				const uint8_t duty = !this->schedulePaused && !this->safetyTripLatched
+				const bool outputInterlocked = this->schedulePaused || this->safetyTripLatched ||
+					this->pumpRestInterlock || this->probeDifferentialInterlock;
+				const bool heaterOn = heater->burn && !outputInterlocked;
+				const uint8_t duty = !outputInterlocked
 					? heater->burnTime
 					: 0;
 				const uint32_t averageWattage = ((uint32_t)heater->watt * duty) / 100;
@@ -3395,6 +4116,18 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"manualOverrideOutput", nullptr},
 			{"status", this->statusText},
 			{"stirStatus", this->stirStatusText},
+			{"pumpConfigured", this->stir_PIN > GPIO_NUM_0},
+			{"pumpOn", this->pumpIsOn.load()},
+			{"pumpRestInterlock", this->pumpRestInterlock.load()},
+			{"pumpMode", this->stepPumpOverride.load() ? "step" : "manual"},
+			{"probeDifferentialInterlock", this->probeDifferentialInterlock.load()},
+			{"probeDifferentialLimitC", this->probeDifferentialLimitC},
+			{"doughInPending", this->doughInPending.load()},
+			{"delayedStartArmed", this->delayedStartArmed.load()},
+			{"scheduledStartAt", this->delayedStartArmed.load()
+				? (int64_t)duration_cast<seconds>(this->scheduledStartAt.time_since_epoch()).count()
+				: 0},
+			{"thermalRateCPerMinute", this->thermalRateCPerMinute.load()},
 			{"lastLogDateTime", lastLogDateTime},
 			{"tempLog", jTempLog},
 			{"runningVersion", this->runningVersion},
@@ -3406,6 +4139,7 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"boilMode", this->boilRun ||
 				toCelsius(this->temperature, this->temperatureScale) >= this->boilTriggerC},
 			{"boilPowerPercent", this->boilSteadyPowerPercent},
+			{"boilPowerManualOverride", this->boilPowerManualOverride.load()},
 			{"boilSecondElementEnabled", this->boilSecondElementEnabled.load()},
 			{"safetyTrip", this->safetyTripLatched.load()},
 			{"safetyTripReason", this->safetyTripReason},
@@ -3518,8 +4252,39 @@ string BrewEngine::processCommand(const string &payLoad)
 		{
 			this->selectedMashScheduleName = (string)data["selectedMashSchedule"];
 		}
-
-		this->start();
+		if (success)
+		{
+			message = this->armScheduledStart(data);
+			if (!message.empty())
+			{
+				success = false;
+			}
+		}
+	}
+	else if (command == "TogglePump")
+	{
+		if (this->stir_PIN <= GPIO_NUM_0)
+		{
+			message = "Pump relay is not configured.";
+			success = false;
+		}
+		else
+		{
+			this->togglePump();
+		}
+	}
+	else if (command == "ConfirmDoughIn")
+	{
+		if (!this->doughInPending)
+		{
+			message = "No dough-in confirmation is currently pending.";
+			success = false;
+		}
+		else
+		{
+			this->confirmDoughIn();
+			message = "Dough-in confirmed; the step timer will start.";
+		}
 	}
 	else if (command == "StartStir")
 	{
@@ -3602,6 +4367,26 @@ string BrewEngine::processCommand(const string &payLoad)
 			this->settingsManager->Write("steadyPct", this->boilSteadyPowerPercent);
 		}
 	}
+	else if (command == "SetBoilPowerMode")
+	{
+		const bool boilMode = this->boilRun ||
+			toCelsius(this->temperature, this->temperatureScale) >= this->boilTriggerC;
+		if (this->safetyTripLatched)
+		{
+			message = "Acknowledge the safety trip before changing boil power mode.";
+			success = false;
+		}
+		else if (!boilMode || !this->controlRun || this->schedulePaused ||
+			!data.contains("manualOverride") || !data["manualOverride"].is_boolean())
+		{
+			message = "Boil power mode can only be changed during an active boil.";
+			success = false;
+		}
+		else
+		{
+			this->boilPowerManualOverride = data["manualOverride"].get<bool>();
+		}
+	}
 	else if (command == "SetBoilSecondElement")
 	{
 		const bool boilMode = this->boilRun ||
@@ -3679,23 +4464,180 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"boilkP", this->boilkP},
 			{"boilkI", this->boilkI},
 			{"boilkD", this->boilkD},
+			{"mashPid", {{"kp", this->mashkP}, {"ki", this->mashkI}, {"kd", this->mashkD}}},
+			{"boilPid", {{"kp", this->boilkP}, {"ki", this->boilkI}, {"kd", this->boilkD}}},
 			{"pidLoopTime", this->pidLoopTime},
 			{"stepInterval", this->stepInterval},
 			{"boostModeUntil", this->boostModeUntil},
 		};
 	}
+	else if (command == "GetPIDAutoTuneStatus")
+	{
+		resultData = {
+			{"controlProbesHealthy", this->controlProbesHealthy()},
+			{"controlIdle", !this->controlRun && !this->delayedStartArmed && !this->pidAutoTuneActive},
+			{"pidAutoTuneActive", this->pidAutoTuneActive.load()},
+			{"pidAutoTuneComplete", this->pidAutoTuneComplete.load()},
+			{"pidAutoTuneCycles", this->pidAutoTuneCycles.load()},
+			{"pidAutoTuneSetpointC", this->pidAutoTuneSetpointC},
+			{"pidAutoTuneProfile", this->pidAutoTuneProfile},
+			{"pidAutoTuneKp", this->pidAutoTuneKp},
+			{"pidAutoTuneKi", this->pidAutoTuneKi},
+			{"pidAutoTuneKd", this->pidAutoTuneKd},
+			{"pidAutoTuneMessage", this->pidAutoTuneMessage},
+		};
+	}
 	else if (command == "SavePIDSettings")
 	{
-		this->mashkP = data["kP"].get<double>();
-		this->mashkI = data["kI"].get<double>();
-		this->mashkD = data["kD"].get<double>();
-		this->boilkP = data["boilkP"].get<double>();
-		this->boilkI = data["boilkI"].get<double>();
-		this->boilkD = data["boilkD"].get<double>();
-		this->pidLoopTime = data["pidLoopTime"].get<uint16_t>();
-		this->stepInterval = data["stepInterval"].get<uint16_t>();
-		this->boostModeUntil = data["boostModeUntil"].get<uint8_t>();
-		this->savePIDSettings();
+		const bool hasNamedProfiles = data.contains("mashPid") && data["mashPid"].is_object() &&
+			data.contains("boilPid") && data["boilPid"].is_object() &&
+			data["mashPid"].contains("kp") && data["mashPid"].contains("ki") &&
+			data["mashPid"].contains("kd") && data["boilPid"].contains("kp") &&
+			data["boilPid"].contains("ki") && data["boilPid"].contains("kd") &&
+			data["mashPid"]["kp"].is_number() && data["mashPid"]["ki"].is_number() &&
+			data["mashPid"]["kd"].is_number() && data["boilPid"]["kp"].is_number() &&
+			data["boilPid"]["ki"].is_number() && data["boilPid"]["kd"].is_number();
+		const bool hasLegacyProfiles = data.contains("kP") && data.contains("kI") &&
+			data.contains("kD") && data.contains("boilkP") && data.contains("boilkI") &&
+			data.contains("boilkD") && data["kP"].is_number() && data["kI"].is_number() &&
+			data["kD"].is_number() && data["boilkP"].is_number() &&
+			data["boilkI"].is_number() && data["boilkD"].is_number();
+		const bool hasControlSettings = data.contains("pidLoopTime") &&
+			data["pidLoopTime"].is_number_integer() && data.contains("stepInterval") &&
+			data["stepInterval"].is_number_integer() && data.contains("boostModeUntil") &&
+			data["boostModeUntil"].is_number_integer();
+		if ((!hasNamedProfiles && !hasLegacyProfiles) || !hasControlSettings)
+		{
+			message = (!hasNamedProfiles && !hasLegacyProfiles)
+				? "Both Mash and Boil PID profiles are required."
+				: "PID loop, step interval, and boost settings are required.";
+			success = false;
+		}
+		else
+		{
+			const json mash = hasNamedProfiles ? data["mashPid"] : json{
+				{"kp", data["kP"]}, {"ki", data["kI"]}, {"kd", data["kD"]}};
+			const json boil = hasNamedProfiles ? data["boilPid"] : json{
+				{"kp", data["boilkP"]}, {"ki", data["boilkI"]}, {"kd", data["boilkD"]}};
+			const double values[] = {
+				mash["kp"].get<double>(), mash["ki"].get<double>(), mash["kd"].get<double>(),
+				boil["kp"].get<double>(), boil["ki"].get<double>(), boil["kd"].get<double>()};
+			const bool validGains = std::all_of(values, values + 6,
+				[](double gain) { return std::isfinite(gain) && gain >= 0 && gain <= 6553.5; });
+			if (!validGains)
+			{
+				message = "PID gains must be finite values from 0 to 6553.5.";
+				success = false;
+			}
+			else
+			{
+				this->mashkP = values[0];
+				this->mashkI = values[1];
+				this->mashkD = values[2];
+				this->boilkP = values[3];
+				this->boilkI = values[4];
+				this->boilkD = values[5];
+			}
+		}
+		if (success)
+		{
+			this->pidLoopTime = data["pidLoopTime"].get<uint16_t>();
+			this->stepInterval = data["stepInterval"].get<uint16_t>();
+			this->boostModeUntil = data["boostModeUntil"].get<uint8_t>();
+			this->savePIDSettings();
+		}
+	}
+	else if (command == "StartPIDAutoTune")
+	{
+		const std::string targetProfile = data.contains("targetProfile") &&
+			data["targetProfile"].is_string()
+			? data["targetProfile"].get<std::string>()
+			: "mash";
+		const double setpoint = data.contains("setpointC") && data["setpointC"].is_number()
+			? data["setpointC"].get<double>()
+			: (targetProfile == "boil" ? 96.0 : 65.0);
+		if (this->controlRun || this->delayedStartArmed || this->pidAutoTuneActive)
+		{
+			message = "PID auto-tune is available only while the controller is idle.";
+			success = false;
+		}
+		else if (this->safetyTripLatched || !this->controlProbesHealthy())
+		{
+			message = "PID auto-tune requires healthy control probes and no safety trip.";
+			success = false;
+		}
+		else if (targetProfile != "mash" && targetProfile != "boil")
+		{
+			message = "Auto-tune profile must be mash or boil.";
+			success = false;
+		}
+		else if (!std::isfinite(setpoint) ||
+			(targetProfile == "mash" && (setpoint < 40.0 || setpoint > 90.0)) ||
+			(targetProfile == "boil" && (setpoint < 85.0 || setpoint > 105.0)))
+		{
+			message = targetProfile == "boil"
+				? "Boil auto-tune setpoint must be between 85 and 105 °C."
+				: "Mash auto-tune setpoint must be between 40 and 90 °C.";
+			success = false;
+		}
+		else
+		{
+			this->pidAutoTuneProfile = targetProfile;
+			this->pidAutoTuneSetpointC = (float)setpoint;
+			this->pidAutoTuneCycles = 0;
+			this->pidAutoTuneComplete = false;
+			this->pidAutoTuneMessage = "Preparing relay test.";
+			this->pidAutoTuneActive = true;
+			if (xTaskCreate(&BrewEngine::pidAutoTuneLoop, "pid_auto_tune", 6144, this, 5, NULL) != pdPASS)
+			{
+				this->pidAutoTuneActive = false;
+				message = "Could not start PID auto-tune.";
+				success = false;
+			}
+		}
+	}
+	else if (command == "CancelPIDAutoTune")
+	{
+		this->pidAutoTuneActive = false;
+		this->pidAutoTuneComplete = false;
+		this->pidAutoTuneMessage = "PID auto-tune cancelled.";
+		for (const auto &heater : this->heaters)
+		{
+			heater->burn = false;
+			heater->burnTime = 0;
+			gpio_set_level(heater->pinNr, this->gpioLow);
+		}
+	}
+	else if (command == "ApplyPIDAutoTune")
+	{
+		if (this->pidAutoTuneActive || !this->pidAutoTuneComplete ||
+			this->pidAutoTuneKp <= 0 || this->pidAutoTuneKi <= 0 || this->pidAutoTuneKd <= 0 ||
+			(data.contains("targetProfile") && (!data["targetProfile"].is_string() ||
+				data["targetProfile"].get<std::string>() != this->pidAutoTuneProfile)))
+		{
+			message = "No completed, valid auto-tune result is available for the selected profile.";
+			success = false;
+		}
+		else
+		{
+			if (this->pidAutoTuneProfile == "boil")
+			{
+				this->boilkP = this->pidAutoTuneKp;
+				this->boilkI = this->pidAutoTuneKi;
+				this->boilkD = this->pidAutoTuneKd;
+			}
+			else
+			{
+				this->mashkP = this->pidAutoTuneKp;
+				this->mashkI = this->pidAutoTuneKi;
+				this->mashkD = this->pidAutoTuneKd;
+			}
+			this->savePIDSettings();
+			this->pidAutoTuneComplete = false;
+			this->pidAutoTuneMessage = this->pidAutoTuneProfile == "boil"
+				? "Suggested gains saved and applied to the boil PID."
+				: "Suggested gains saved and applied to the mash PID.";
+		}
 	}
 	else if (command == "GetTempSettings")
 	{
@@ -3800,6 +4742,10 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"dryRunNoRiseMinC", this->dryRunNoRiseMinC},
 			{"dryRunNoRiseTimeSec", this->dryRunNoRiseTimeSec},
 			{"dryRunNoRiseMaxTempC", this->dryRunNoRiseMaxTempC},
+			{"probeDifferentialLimitC", this->probeDifferentialLimitC},
+			{"batchVolumeLitres", this->batchVolumeLitres},
+			{"timezone", this->timezone},
+			{"ntfyTopic", this->ntfyTopic},
 		};
 	}
 	else if (command == "SaveSystemSettings")

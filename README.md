@@ -7,12 +7,12 @@ ESP Brew Engine is a brew controller for ESP32, it can be used to control maish 
 
 It is open source and build in c++ using esp-idf RTOS.
 
-## Release v1.7.0
+## Release v1.7.1
 
-- Adds dual-element power staging and persistent sensor/dry-run safety interlocks.
-- Adds configurable front-panel controls, including GPIO 27 schedule advance and boil-addition acknowledgement.
-- Adds timed boil additions with repeat-until-acknowledged buzzer alerts.
-- Adds client-side Brewfather JSON and BeerXML recipe import with editable step and addition previews.
+- Adds independent saved Mash / Step Hold and Boil / High-Temp PID profiles, profile-specific auto-tune, and a CONTROL-page Auto PID / Manual Boil Power selector.
+- Adds scheduled and Ready At starts, dough-in confirmation holds, interval-pump heating interlocks, probe-differential protection, and the refreshed 20×4 LCD status display.
+- Extends configuration backup to schema v2 with named PID profiles while retaining support for v1 backups.
+- Includes the v1.7.0 dual-element staging and safety interlocks, configurable GPIO 27 controls, timed boil additions, and Brewfather JSON / BeerXML recipe import.
 
 ## Features
 
@@ -32,7 +32,8 @@ It is open source and build in c++ using esp-idf RTOS.
 - Import BeerXML.
 - Import Brewfather JSON recipes.
 - Dark/Light Theme.
-- 2 PID settings, one for mash and one for boil.
+- Separate saved Mash / Step Hold and Boil / High-Temp PID profiles, with profile-specific auto-tune (65°C Tyreus–Luyben for mash and 96°C Pessen Integral for boil).
+- Max Power Boil steps use the Boil PID unless Manual Boil Power (%) is enabled; boil soft-start and steady-power caps remain in force.
 - (Optional) Hardware I2C 20x4 display.
 - (Optional) Hardware control buttons.
 
@@ -105,19 +106,20 @@ https://github.com/jeroen79/esp-brew-engine/wiki/One-Wire-Sensors
 
 
 ## Attaching a 2004 LCD I2C display 
-Displays set target and current temperature once per second, including °C/°F.
+Displays the current schedule step and countdown, target/current temperature and thermal rate, heater duty and pump state. It refreshes every 500 ms.
 Uses the standard PCF8574 backpack pin mapping.
 - I2C address defaults to 0x27. Address is configurable in Kconfig and System Settings as decimal 39.
 - SCL/SDA set to 0 still disables the display.
 - Default SCL is GPIO22, SDA is GPIO21.
 - It is recommended to use a +5V level shifter for SCL/SDA to the display. 
+- The status row prioritizes addition alerts, PID auto-tune progress and safety-trip reason; while idle it displays the local IP address.
 
 ## Attaching buttons 
 Added four configurable, debounced, active-low button inputs:
 - Defaulted to GPIO 13: toggles stirring.
 - Defaulted to GPIO 14: starts/stops the last selected schedule.
 - Defaulted to GPIO 26: pauses/resumes the running schedule.
-- Defaulted to GPIO 27: hold for 1.5 seconds to skip the remainder of the current schedule step and advance to the next step. A configured buzzer gives a brief confirmation chirp.
+- Defaulted to GPIO 27: a short press acknowledges a pending boil-addition alert or confirms dough-in; otherwise, hold for 1.5 seconds to skip the remainder of the current schedule step. A configured buzzer gives a brief confirmation chirp after a step advance.
 - GPIO 27 does not overlap the default stir output (GPIO 25), heaters (GPIO 32/33), buzzer (GPIO 18), or 1-Wire bus (GPIO 17).
 - Internal pull-ups are enabled; wire each momentary button between its GPIO and GND.
 - Set button pin to 0 to disable it.
@@ -131,15 +133,18 @@ Added four configurable, debounced, active-low button inputs:
 - Pause/Resume is enabled only while a schedule is running or paused, and uses the same handler as the GPIO 26 button.
 - Advance / Skip Step is enabled when a next schedule step is available and asks for confirmation before skipping the current step.
 - Stir / Pump toggles the relay and reflects the current stir/pump state.
-- The page shows live SSR 1/SSR 2 duty and power plus combined live wattage. During boil, the steady SSR 1 power can be adjusted; SSR 2 is off by default and can be enabled for extra vigor.
+- The page shows live SSR 1/SSR 2 duty and power plus combined live wattage. During boil, automatic mode uses the Boil PID; Manual Boil Power (%) can be enabled to set SSR 1 power directly. SSR 2 is off by default and can be enabled for extra vigor.
 - A latched safety trip displays its cause. Acknowledge is available only after all selected control probes are healthy; an active schedule stays paused and must be resumed manually.
+- Choose Start Now, Start At, or Ready At. Ready At estimates the heat-up lead time from the configured batch volume and the 4,400 W elements; NTP and the configured local POSIX timezone are used for scheduling.
+- When a step requests dough-in confirmation, the controller holds target temperature without starting the timer, chirps, and can send a notification to the configured ntfy.sh topic. Confirm on this page or with GPIO 27.
+- The page indicates when a probe-spread or interval-pump-rest interlock is withholding heat.
 
 ## Dual-element heating and safety
 
 - The default GPIO 32 and GPIO 33 heater records are 2,200 W each. Existing saved heater settings are preserved.
 - The live wattage readout uses each heater's saved watt rating; review Heater Settings if it does not match the installed elements.
 - While heating toward a target more than 3°C away, both elements run at full power. Within the ramp threshold, GPIO 33 is disabled and GPIO 32 is regulated by PID.
-- Entering a boil step or reaching 98.5°C disables GPIO 33 and applies a 65% GPIO 32 soft-start for five minutes, then the configured 85% steady boil power. The CONTROL slider changes and saves the steady power; the optional SSR 2 boil control enables GPIO 33 at full duty.
+- Entering a boil step or reaching 98.5°C disables GPIO 33 and caps GPIO 32 at 65% for the five-minute soft-start. Afterward, automatic mode uses the Boil PID, capped by the configured steady-power limit; CONTROL can switch to Manual Boil Power (%) to set that limit directly. The optional SSR 2 boil control enables GPIO 33 at full duty.
 - A selected DS18B20 probe returning an error, −127°C, 85°C, or a value outside the configured −5°C to 115°C range for more than three seconds while heating trips the safety interlock.
 - Dry-run protection monitors temperature while an SSR is commanded above 50% duty. It trips on a rise above 15°C/min with two active elements, above 8°C/min with one, or a rise below 0.2°C over three minutes while under 95°C.
 - A safety trip immediately disables all heater outputs, pauses an active schedule, persists across reboot, and sounds a repeating GPIO 18 alarm. Acknowledge clears the latch but never resumes heating automatically.
@@ -152,6 +157,15 @@ Added four configurable, debounced, active-low button inputs:
 - A short press of Button 4 (GPIO 27) acknowledges an active addition alert. Otherwise, holding it for 1.5 seconds skips to the next schedule step; an alert encountered during the press prevents a skip.
 - The recipe importer accepts BeerXML (`.xml`) and Brewfather JSON (`.json`) files in the browser, then allows mash/boil steps and additions to be reviewed and edited before upload.
 - Imports create separate Mash and Boil schedules, preserving the existing schedule workflow. Addition names, remaining-boil times, and alert state are included in configuration backups; older backups without additions remain supported.
+
+## Per-step pump, heating and timer profiles
+
+- Each schedule step supports Manual, Continuous ON, or Interval Cycle pump control. Interval ON/OFF durations are configurable; the default cycle is 300 seconds ON and 45 seconds OFF.
+- During an interval OFF rest, both heater outputs are forced off. Heating resumes when the pump returns ON. If multiple selected control probes differ by more than the configured spread (default 3.5°C), heating is also held until they equalize.
+- GPIO 13 and the CONTROL page can manually toggle the pump relay. The manual override takes priority over the step mode until a new schedule starts.
+- Step profiles include Auto Dual-Ramp → Single-Hold, Gentle Step-Mash Ramp, and Max Power Boil. Timer mode can start immediately or wait for target temperature; Strike/Mash-In steps can wait for explicit dough-in confirmation.
+- The Settings / PID page offers idle-only relay-feedback auto-tuning with healthy control probes. It runs SSR 1 only, preserves safety interlocks, uses Tyreus–Luyben at 65°C for Mash and Pessen Integral at 96°C for Boil, and applies gains only to the selected profile. Tuned gains account for the configured Celsius/Fahrenheit controller units.
+- Pump, profile, timer, dough-in, probe-spread, batch-volume, timezone, and ntfy settings are included in the configuration backup and restore workflow.
 
 ## Planned Features (possible)
 - Resume maish from custom timepoint.
