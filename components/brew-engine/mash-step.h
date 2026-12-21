@@ -1,9 +1,37 @@
 #ifndef _MashStep_H_
 #define _MashStep_H_
 
+#include <vector>
 #include "nlohmann_json.hpp"
 using namespace std;
 using json = nlohmann::json;
+
+class BoilAddition
+{
+public:
+    string name;
+    int timeRemainingMinutes = 0;
+    bool alerted = false;
+    bool acknowledged = false;
+
+    json to_json() const
+    {
+        return {
+            {"name", this->name},
+            {"timeRemainingMinutes", this->timeRemainingMinutes},
+            {"alerted", this->alerted},
+            {"acknowledged", this->acknowledged},
+        };
+    }
+
+    void from_json(const json &jsonData)
+    {
+        this->name = jsonData.value("name", string{});
+        this->timeRemainingMinutes = jsonData.value("timeRemainingMinutes", 0);
+        this->alerted = jsonData.value("alerted", false);
+        this->acknowledged = jsonData.value("acknowledged", false);
+    }
+};
 
 class MashStep
 {
@@ -16,6 +44,7 @@ public:
     bool extendStepTimeIfNeeded; // if true, we extend the step time untit we reach our temperatue
     bool allowBoost;             // if true, we allow boost mode for this step
     bool boil = false;           // if true, use the boil PID profile and heaters
+    std::vector<BoilAddition> additions;
 
     json to_json()
     {
@@ -29,6 +58,12 @@ public:
         jStep["extendStepTimeIfNeeded"] = this->extendStepTimeIfNeeded;
         jStep["allowBoost"] = this->allowBoost;
         jStep["boil"] = this->boil;
+        json jAdditions = json::array();
+        for (const auto &addition : this->additions)
+        {
+            jAdditions.push_back(addition.to_json());
+        }
+        jStep["additions"] = jAdditions;
 
         return jStep;
     }
@@ -58,6 +93,33 @@ public:
         else
         {
             this->boil = defaultBoil;
+        }
+
+        this->additions.clear();
+        if (jsonData.contains("additions") && jsonData["additions"].is_array())
+        {
+            for (const auto &additionData : jsonData["additions"])
+            {
+                if (!additionData.is_object() ||
+                    !additionData.contains("name") ||
+                    !additionData["name"].is_string() ||
+                    additionData["name"].get<string>().empty() ||
+                    !additionData.contains("timeRemainingMinutes") ||
+                    !additionData["timeRemainingMinutes"].is_number_integer())
+                {
+                    continue;
+                }
+
+                int timeRemainingMinutes = additionData["timeRemainingMinutes"].get<int>();
+                if (timeRemainingMinutes < 0 || timeRemainingMinutes > 1440)
+                {
+                    continue;
+                }
+
+                BoilAddition addition;
+                addition.from_json(additionData);
+                this->additions.push_back(addition);
+            }
         }
     }
 

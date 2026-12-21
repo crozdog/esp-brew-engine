@@ -7,6 +7,10 @@ This is the loader for the ESP Brew Engine brew controller.
 
 Its a simple webinterface to update the firmware, the reason for this is that most esp32 only have 4MB of flash and that would be to small for a factory and 2 ota partitions.
 
+## Firmware v1.7.0
+
+The loader can upload the v1.7.0 ESP Brew Engine firmware. This release adds dual-element power staging and safety interlocks, configurable schedule controls, timed boil-addition alerts, and Brewfather JSON / BeerXML recipe import. Upload the application firmware through the loader's web page as described below.
+
 ## Supported Devices
 
 It should work with pretty much with esp32 controller, but the easyest way is to buy a esp board wich already has 4 relais on it.

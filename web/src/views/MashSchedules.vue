@@ -129,7 +129,9 @@ const deleteSchedule = async () => {
         <v-col cols="12" md="3">
           <v-select :label='t("mashSchedules.mashSchedule")' v-model="selectedMashSchedule" :items="mashSchedules" item-title="name" :filled="mashSchedules" clearable return-object />
         </v-col>
-
+        <v-col cols="12" md="3">
+          <v-btn to="/import" color="secondary" class="mt-2">{{ t("import.import_recipe") }}</v-btn>
+        </v-col>
       </v-row>
       <v-row>
         <v-col cols="12" md="3">

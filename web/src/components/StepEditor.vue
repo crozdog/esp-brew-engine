@@ -43,6 +43,7 @@ const tableStepsHeaders = ref<Array<any>>([
   { title: t("stepEditor.extend_step_time"), key: "extendStepTimeIfNeeded", align: "end" },
   { title: t("stepEditor.allow_boost"), key: "allowBoost", align: "end" },
   { title: t("stepEditor.pid_profile"), key: "boil", align: "end" },
+  { title: t("stepEditor.additions"), key: "additions", align: "end" },
   { title: t("stepEditor.hold_time"), key: "time", align: "end" },
   { title: t("stepEditor.actions"), key: "actions", sortable: false },
 ]);
@@ -51,6 +52,8 @@ const sortStepsBy = ref<Array<any>>([{ key: "index", order: "asc" }]);
 const showStepDialog = ref<boolean>(false);
 const showStepDeleteDialog = ref<boolean>(false);
 const editingStep = ref<IMashStep>(defaultMashStep);
+const newAdditionName = ref("");
+const newAdditionTime = ref(0);
 
 const closeDialog = async () => {
   showStepDialog.value = false;
@@ -61,12 +64,13 @@ const closeDeleteDialog = async () => {
 };
 
 const editStep = async (item: IMashStep) => {
+  item.additions ??= [];
   editingStep.value = item;
   showStepDialog.value = true;
 };
 
 const newStep = async () => {
-  const step = { ...defaultMashStep };
+  const step = { ...defaultMashStep, additions: [] };
   step.boil = props.defaultBoil;
 
   // increment index if there are already steps, otherwise default 0 is ok
@@ -78,6 +82,22 @@ const newStep = async () => {
 
   editingStep.value = step;
   showStepDialog.value = true;
+};
+
+const addBoilAddition = () => {
+  const name = newAdditionName.value.trim();
+  if (!name || !Number.isInteger(newAdditionTime.value) || newAdditionTime.value < 0) {
+    return;
+  }
+
+  editingStep.value.additions.push({
+    name,
+    timeRemainingMinutes: newAdditionTime.value,
+    alerted: false,
+    acknowledged: false,
+  });
+  newAdditionName.value = "";
+  newAdditionTime.value = 0;
 };
 
 const openStepsDeleteDialog = async (item: IMashStep) => {
@@ -138,6 +158,56 @@ const stepDeleteItemOk = async () => {
                 <v-row>
                   <v-text-field type="number" v-model.number="editingStep.time" :label='t("stepEditor.hold_time")' />
                 </v-row>
+                <v-row v-if="editingStep.boil">
+                  <v-col cols="12">
+                    <div class="text-subtitle-2 mb-2">{{ t("stepEditor.additions") }}</div>
+                    <v-row v-for="(addition, additionIndex) in editingStep.additions" :key="additionIndex" align="center">
+                      <v-col cols="6">
+                        <v-text-field v-model="addition.name" :label='t("stepEditor.addition_name")' />
+                      </v-col>
+                      <v-col cols="4">
+                        <v-text-field
+                          v-model.number="addition.timeRemainingMinutes"
+                          type="number"
+                          min="0"
+                          max="1440"
+                          :label='t("stepEditor.addition_time_remaining")' />
+                      </v-col>
+                      <v-col cols="2">
+                        <v-btn
+                          icon
+                          size="small"
+                          color="error"
+                          :aria-label='t("general.delete")'
+                          @click="editingStep.additions.splice(additionIndex, 1)">
+                          <v-icon :icon="mdiDelete" />
+                        </v-btn>
+                      </v-col>
+                    </v-row>
+                    <v-row align="center">
+                      <v-col cols="6">
+                        <v-text-field v-model="newAdditionName" :label='t("stepEditor.addition_name")' />
+                      </v-col>
+                      <v-col cols="4">
+                        <v-text-field
+                          v-model.number="newAdditionTime"
+                          type="number"
+                          min="0"
+                          max="1440"
+                          :label='t("stepEditor.addition_time_remaining")' />
+                      </v-col>
+                      <v-col cols="2">
+                        <v-btn
+                          color="secondary"
+                          variant="outlined"
+                          :disabled="!newAdditionName.trim() || !Number.isInteger(newAdditionTime) || newAdditionTime < 0 || newAdditionTime > 1440"
+                          @click="addBoilAddition">
+                          {{ t("stepEditor.add_addition") }}
+                        </v-btn>
+                      </v-col>
+                    </v-row>
+                  </v-col>
+                </v-row>
               </v-container>
             </v-card-text>
 
@@ -174,6 +244,12 @@ const stepDeleteItemOk = async () => {
     </template>
     <template v-slot:[`item.boil`]="{ item }">
       {{ item.boil ? t("stepEditor.boil") : t("stepEditor.mash") }}
+    </template>
+    <template v-slot:[`item.additions`]="{ item }">
+      <span v-if="!item.additions?.length">—</span>
+      <div v-for="(addition, additionIndex) in item.additions" :key="`${item.index}-${additionIndex}`">
+        {{ addition.name }} ({{ addition.timeRemainingMinutes }} min)
+      </div>
     </template>
 
   </v-data-table>

@@ -15,6 +15,7 @@ public:
     bool show;
     bool useForControl;
     bool connected;
+    bool validReading = false;
     float compensateAbsolute;
     float compensateRelative;
     float lastTemp;
@@ -83,6 +84,7 @@ public:
 
         // will be set by detection
         this->connected = false;
+        this->validReading = false;
     };
 
 protected:

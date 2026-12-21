@@ -25,6 +25,21 @@ const systemSettings = ref<ISystemSettings>({
   invertOutputs: false,
   mqttUri: "",
   temperatureScale: 0,
+  rampThresholdC: 3,
+  boilTriggerC: 98.5,
+  boilSoftStartPowerPercent: 65,
+  boilSoftStartDurationMin: 5,
+  boilSteadyPowerPercent: 85,
+  sensorFaultTimeoutSec: 3,
+  probeMinC: -5,
+  probeMaxC: 115,
+  dryRunDutyThresholdPercent: 50,
+  dryRunActiveTimeSec: 60,
+  dryRunDualRiseCPerMin: 15,
+  dryRunSingleRiseCPerMin: 8,
+  dryRunNoRiseMinC: 0.2,
+  dryRunNoRiseTimeSec: 180,
+  dryRunNoRiseMaxTempC: 95,
 });
 
 // is same as enum TemperatureScale, but this wel never change, converting enum to options would be wastefull
@@ -320,6 +335,80 @@ const scaleChanged = () => {
         <v-col cols="12" md="3">
           <v-select :label='t("systemSettings.temperature_scale")' v-model="systemSettings.temperatureScale"
             :items="temperatureScales" @blur="scaleChanged" />
+        </v-col>
+      </v-row>
+
+      <div class="text-subtitle-2 mt-6 mb-2">{{ t("systemSettings.power_safety") }}</div>
+      <v-divider :thickness="4" />
+      <v-row class="mt-2">
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.rampThresholdC" type="number" min="0.1" max="20" step="0.1"
+            :label='t("systemSettings.ramp_threshold")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.boilTriggerC" type="number" min="90" max="110" step="0.1"
+            :label='t("systemSettings.boil_trigger")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.boilSoftStartPowerPercent" type="number" min="0" max="100"
+            :label='t("systemSettings.boil_soft_start_power")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.boilSoftStartDurationMin" type="number" min="1" max="30"
+            :label='t("systemSettings.boil_soft_start_duration")' />
+        </v-col>
+      </v-row>
+      <v-row>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.boilSteadyPowerPercent" type="number" min="0" max="100"
+            :label='t("systemSettings.boil_steady_power")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.sensorFaultTimeoutSec" type="number" min="1" max="30"
+            :label='t("systemSettings.sensor_fault_timeout")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.probeMinC" type="number" min="-20" max="20"
+            :label='t("systemSettings.probe_min_c")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.probeMaxC" type="number" min="80" max="125"
+            :label='t("systemSettings.probe_max_c")' />
+        </v-col>
+      </v-row>
+      <v-row>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.dryRunDutyThresholdPercent" type="number" min="50" max="99"
+            :label='t("systemSettings.dry_run_duty_threshold")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.dryRunActiveTimeSec" type="number" min="30" max="600"
+            :label='t("systemSettings.dry_run_monitor_delay")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.dryRunDualRiseCPerMin" type="number" min="1" max="40"
+            :label='t("systemSettings.dry_run_dual_rate")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.dryRunSingleRiseCPerMin" type="number" min="1" max="40"
+            :label='t("systemSettings.dry_run_single_rate")' />
+        </v-col>
+      </v-row>
+      <v-row>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.dryRunNoRiseMinC" type="number" min="0.1" max="5" step="0.1"
+            :label='t("systemSettings.dry_run_minimum_rise")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.dryRunNoRiseTimeSec" type="number" min="60" max="600"
+            :label='t("systemSettings.dry_run_no_rise_window")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-text-field v-model.number="systemSettings.dryRunNoRiseMaxTempC" type="number" min="80" max="110"
+            :label='t("systemSettings.dry_run_no_rise_max_temp")' />
+        </v-col>
+        <v-col cols="12" md="3" class="d-flex align-center">
+          <span class="text-caption">{{ t("systemSettings.probe_invalid_values") }}</span>
         </v-col>
       </v-row>
 

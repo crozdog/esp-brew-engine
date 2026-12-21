@@ -24,9 +24,12 @@
 #include <sstream>
 #include <functional> //function pass
 #include <chrono>
+#include <deque>
 #include <iomanip>
 #include <ranges>
 #include <map>
+#include <mutex>
+#include <utility>
 #include <vector>
 
 #include "onewire_bus.h"
@@ -82,6 +85,8 @@ private:
     static void factoryReset(void *arg);
     static void buzzer(void *arg);
     static void chirp(void *arg);
+    static void safetyAlarmLoop(void *arg);
+    static void boilAdditionAlarmLoop(void *arg);
 
     void readTempSensorSettings();
     void detectOnewireTemperatureSensors();
@@ -97,7 +102,11 @@ private:
     void saveMashSchedules();
     void setMashSchedule(const json &jSchedule);
     void savePIDSettings();
-    void saveSystemSettingsJson(const json &config);
+    string saveSystemSettingsJson(const json &config);
+    void tripSafety(const string &reason);
+    bool controlProbesHealthy() const;
+    void monitorSafety();
+    void updateHeaterDuty(int outputPercent);
     void addDefaultMash();
     void start();
     void togglePause();
@@ -105,6 +114,9 @@ private:
     bool advanceScheduleStep();
     void loadSchedule();
     void recalculateScheduleAfterOverTime();
+    void updateBoilAdditionAlerts(uint16_t scheduleStepIndex, bool isBoil, system_clock::time_point now);
+    void acknowledgeBoilAdditionAlerts();
+    json getBoilAdditionsJson();
     void stop();
     void logRemote(const string &message);
     void addDefaultHeaters();
@@ -158,6 +170,22 @@ private:
 
     uint8_t boostModeUntil = 85;
 
+    float rampThresholdC = 3.0f;
+    float boilTriggerC = 98.5f;
+    uint8_t boilSoftStartPowerPercent = 65;
+    uint16_t boilSoftStartDurationMin = 5;
+    uint8_t boilSteadyPowerPercent = 85;
+    uint8_t sensorFaultTimeoutSec = 3;
+    int8_t probeMinC = -5;
+    int8_t probeMaxC = 115;
+    uint8_t dryRunDutyThresholdPercent = 50;
+    uint16_t dryRunActiveTimeSec = 60;
+    uint8_t dryRunDualRiseCPerMin = 15;
+    uint8_t dryRunSingleRiseCPerMin = 8;
+    float dryRunNoRiseMinC = 0.2f;
+    uint16_t dryRunNoRiseTimeSec = 180;
+    uint8_t dryRunNoRiseMaxTempC = 95;
+
     // execution
     bool run = false;
     bool controlRun = false;   // true when a program is running
@@ -168,6 +196,35 @@ private:
     BoostStatus boostStatus;   // Status of boost
 
     bool inOverTime = false; // when a step time isn't reached we go in overtime, we need this to know that we need recalcualtion
+    std::atomic<bool> safetyTripLatched{false};
+    std::atomic<bool> boilSecondElementEnabled{false};
+    string safetyTripReason;
+    TaskHandle_t safetyAlarmTaskHandle = NULL;
+    std::map<uint64_t, steady_clock::time_point> sensorFaultSince;
+    steady_clock::time_point highDutyStartedAt;
+    float highDutyStartTempC = 0;
+    uint8_t highDutyElementCount = 0;
+    bool highDutyMonitoring = false;
+    std::deque<std::pair<steady_clock::time_point, float>> highDutyTempHistory;
+    steady_clock::time_point boilSoftStartStartedAt;
+    bool boilSoftStartActive = false;
+
+    struct RuntimeBoilAddition
+    {
+        uint16_t scheduleStepIndex;
+        string name;
+        int timeRemainingMinutes;
+        system_clock::time_point boilStartTime;
+        system_clock::time_point boilEndTime;
+        bool alerted = false;
+        bool acknowledged = false;
+    };
+    std::mutex boilAdditionMutex;
+    std::vector<RuntimeBoilAddition> runtimeBoilAdditions;
+    std::atomic<bool> boilAdditionAlertActive{false};
+    std::atomic<bool> boilStepActive{false};
+    std::atomic<uint16_t> currentBoilStepIndex{0};
+    std::atomic<uint32_t> remainingBoilSeconds{0};
 
     string statusText = "Idle";
     std::map<string, MashSchedule *> mashSchedules;

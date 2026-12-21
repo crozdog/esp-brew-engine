@@ -24,6 +24,24 @@ const webConn = inject<WebConn>("webConn");
 const appStore = useAppStore();
 const clientStore = useClientStore();
 
+interface IHeaterOutput {
+  pin: number;
+  name: string;
+  duty: number;
+  on: boolean;
+  wattage: number;
+  powerWattage: number;
+}
+
+interface IBoilAdditionStatus {
+  scheduleStepIndex: number;
+  name: string;
+  timeRemainingMinutes: number;
+  alerted: boolean;
+  acknowledged: boolean;
+  secondsUntil: number;
+}
+
 const status = ref<string>();
 const stirStatus = ref<string>();
 const canAdvanceStep = ref(false);
@@ -31,6 +49,22 @@ const actionError = ref("");
 const pauseTogglePending = ref(false);
 const temperature = ref<number>();
 const outputPercent = ref<number>();
+const heaterOutputs = ref<Array<IHeaterOutput>>([]);
+const combinedWattage = ref(0);
+const boilMode = ref(false);
+const boilPowerPercent = ref(85);
+const boilPowerDirty = ref(false);
+const boilSecondElementEnabled = ref(false);
+const safetyTrip = ref(false);
+const safetyTripReason = ref("");
+const controlProbesHealthy = ref(false);
+const safetyAcknowledgePending = ref(false);
+const boilAdditionAlertActive = ref(false);
+const boilAdditionAcknowledgePending = ref(false);
+const boilStepActive = ref(false);
+const currentBoilStepIndex = ref(0);
+const remainingBoilSeconds = ref(0);
+const boilAdditions = ref<Array<IBoilAdditionStatus>>([]);
 const targetTemperature = ref<number>();
 const manualOverrideTemperature = ref<number>();
 const manualOverrideOutput = ref<number | null>(null);
@@ -71,6 +105,16 @@ const focussedField = ref<string>("");
 const scheduleIsActive = computed(() => status.value === "Running" || status.value === "PAUSED");
 const stirToggleDisabled = computed(() => !["Idle", "Running", "PAUSED"].includes(stirStatus.value ?? ""));
 const stirIsRunning = computed(() => stirStatus.value === "Running" || stirStatus.value === "PAUSED");
+const boilControlDisabled = computed(() => !boilMode.value || status.value !== "Running" || safetyTrip.value);
+const currentBoilAdditions = computed(() => boilAdditions.value.filter((addition) => addition.scheduleStepIndex === currentBoilStepIndex.value));
+const activeBoilAdditionAlerts = computed(() => boilAdditions.value.filter((addition) => addition.alerted && !addition.acknowledged));
+const nextBoilAddition = computed(() => currentBoilAdditions.value.filter((addition) => !addition.alerted).sort((a, b) => a.secondsUntil - b.secondsUntil)[0]);
+
+const formatCountdown = (seconds: number) => {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  const remainingSeconds = Math.floor(Math.max(0, seconds) % 60);
+  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
+};
 
 const dynamicColor = () => {
   const r = Math.floor(Math.random() * 255);
@@ -409,6 +453,22 @@ const getData = async () => {
   canAdvanceStep.value = apiResult.data.canAdvanceScheduleStep === true;
   temperature.value = apiResult.data.temp;
   outputPercent.value = apiResult.data.output;
+  heaterOutputs.value = apiResult.data.heaterOutputs ?? [];
+  combinedWattage.value = apiResult.data.combinedWattage ?? 0;
+  boilMode.value = apiResult.data.boilMode === true;
+  if (!boilPowerDirty.value) {
+    boilPowerPercent.value = apiResult.data.boilPowerPercent ?? 85;
+  }
+  boilSecondElementEnabled.value = apiResult.data.boilSecondElementEnabled === true;
+  safetyTrip.value = apiResult.data.safetyTrip === true;
+  safetyTripReason.value = apiResult.data.safetyTripReason ?? "";
+  controlProbesHealthy.value = apiResult.data.controlProbesHealthy === true;
+  const boilAdditionStatus = apiResult.data.boilAdditions;
+  boilAdditions.value = Array.isArray(boilAdditionStatus?.additions) ? boilAdditionStatus.additions : [];
+  boilAdditionAlertActive.value = boilAdditionStatus?.active === true;
+  boilStepActive.value = boilAdditionStatus?.boilStepActive === true;
+  currentBoilStepIndex.value = boilAdditionStatus?.scheduleStepIndex ?? 0;
+  remainingBoilSeconds.value = boilAdditionStatus?.remainingSeconds ?? 0;
   manualOverrideOutput.value = apiResult.data.manualOverrideOutput;
 
   if (focussedField.value !== "manualOverrideTemperature") {
@@ -526,6 +586,7 @@ const setStartDateNow = () => {
 };
 
 const start = async () => {
+  actionError.value = "";
   const requestData = {
     command: "Start",
     data: {
@@ -544,8 +605,12 @@ const start = async () => {
     requestData.data.selectedMashSchedule = selectedMashSchedule.value?.name;
   }
 
-  await webConn?.doPostRequest(requestData);
-  // todo capture error
+  const result = await webConn?.doPostRequest(requestData);
+  if (result?.success === false) {
+    actionError.value = result.message || t("control.action_failed");
+    return;
+  }
+  await getData();
   // reset out running version so we can definitly get the new schedule
   lastRunningVersion.value = 0;
 };
@@ -634,6 +699,93 @@ const advanceScheduleStep = async () => {
     await getData();
   } catch (error) {
     actionError.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+const saveBoilPower = async () => {
+  if (webConn == null || !boilPowerDirty.value) {
+    return;
+  }
+  actionError.value = "";
+  try {
+    const result = await webConn.doPostRequest({
+      command: "SetBoilPowerPercent",
+      data: { powerPercent: boilPowerPercent.value },
+    });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    boilPowerDirty.value = false;
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+const toggleBoilSecondElement = async () => {
+  if (webConn == null || boilControlDisabled.value) {
+    return;
+  }
+  actionError.value = "";
+  try {
+    const result = await webConn.doPostRequest({
+      command: "SetBoilSecondElement",
+      data: { enabled: !boilSecondElementEnabled.value },
+    });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+const acknowledgeSafetyTrip = async () => {
+  if (webConn == null || !safetyTrip.value || !controlProbesHealthy.value || safetyAcknowledgePending.value || !window.confirm(t("control.confirm_safety_acknowledge"))) {
+    return;
+  }
+  actionError.value = "";
+  safetyAcknowledgePending.value = true;
+  try {
+    const result = await webConn.doPostRequest({
+      command: "AcknowledgeSafetyTrip",
+      data: null,
+    });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    safetyAcknowledgePending.value = false;
+  }
+};
+
+const acknowledgeBoilAddition = async () => {
+  if (webConn == null || !boilAdditionAlertActive.value || boilAdditionAcknowledgePending.value) {
+    return;
+  }
+  actionError.value = "";
+  boilAdditionAcknowledgePending.value = true;
+  try {
+    const result = await webConn.doPostRequest({
+      command: "AcknowledgeBoilAddition",
+      data: null,
+    });
+    if (!result.success) {
+      actionError.value = result.message || t("control.action_failed");
+      return;
+    }
+    await getData();
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    boilAdditionAcknowledgePending.value = false;
   }
 };
 
@@ -784,9 +936,68 @@ const labelTargetTemp = computed(() => {
   </v-dialog>
 
   <v-container class="spacing-playground pa-6" fluid>
+    <v-alert v-if="safetyTrip" type="error" variant="tonal" prominent class="mb-4">
+      <div class="d-flex align-center justify-space-between flex-wrap ga-3">
+        <div>
+          <div class="text-h6">{{ $t("control.safety_trip_title") }}</div>
+          <div>{{ safetyTripReason || $t("control.safety_trip_default") }}</div>
+          <div class="text-caption">{{ $t("control.safety_trip_paused") }}</div>
+        </div>
+        <v-btn
+          color="error"
+          variant="flat"
+          :disabled="!controlProbesHealthy || safetyAcknowledgePending"
+          :loading="safetyAcknowledgePending"
+          @click="acknowledgeSafetyTrip">
+          {{ $t("control.acknowledge_safety_trip") }}
+        </v-btn>
+      </div>
+    </v-alert>
+    <v-alert v-if="boilAdditionAlertActive" type="warning" variant="tonal" prominent class="mb-4">
+      <div class="d-flex align-center justify-space-between flex-wrap ga-3">
+        <div>
+          <div class="text-h6">{{ $t("control.addition_alert_title") }}</div>
+          <div v-for="addition in activeBoilAdditionAlerts" :key="`${addition.scheduleStepIndex}-${addition.name}`">
+            {{ addition.name }}
+          </div>
+        </div>
+        <v-btn
+          color="warning"
+          variant="flat"
+          :disabled="boilAdditionAcknowledgePending"
+          :loading="boilAdditionAcknowledgePending"
+          @click="acknowledgeBoilAddition">
+          {{ $t("control.addition_alert_acknowledge") }}
+        </v-btn>
+      </div>
+    </v-alert>
     <v-alert v-if="actionError" type="error" closable class="mb-4" @click:close="actionError = ''">
       {{ actionError }}
     </v-alert>
+    <v-card v-if="boilStepActive" variant="outlined" class="mb-4">
+      <v-card-title>{{ $t("control.addition_checklist") }}</v-card-title>
+      <v-card-text>
+        <div>{{ $t("control.boil_remaining") }}: {{ formatCountdown(remainingBoilSeconds) }}</div>
+        <div v-if="nextBoilAddition">
+          {{ $t("control.addition_countdown").replace("{0}", formatCountdown(nextBoilAddition.secondsUntil)) }}
+        </div>
+        <v-list v-if="currentBoilAdditions.length" density="compact">
+          <v-list-item v-for="addition in currentBoilAdditions" :key="`${addition.scheduleStepIndex}-${addition.name}`">
+            <template #prepend>
+              <v-icon
+                :color="addition.acknowledged ? 'success' : undefined"
+                :icon="addition.acknowledged ? 'mdi-check-circle' : 'mdi-circle-outline'" />
+            </template>
+            <v-list-item-title>{{ addition.name }}</v-list-item-title>
+            <v-list-item-subtitle>
+              {{ addition.alerted && !addition.acknowledged
+                ? $t("control.addition_due")
+                : `${addition.timeRemainingMinutes} min remaining — ${formatCountdown(addition.secondsUntil)}` }}
+            </v-list-item-subtitle>
+          </v-list-item>
+        </v-list>
+      </v-card-text>
+    </v-card>
     <v-form fast-fail @submit.prevent>
       <v-row style="height: 50vh">
         <Line v-if="chartInitDone && chartData" :options="chartOptions" :data="chartData" />
@@ -831,7 +1042,7 @@ const labelTargetTemp = computed(() => {
       </v-row>
       <v-row>
         <v-col cols="12" md="4">
-          <v-btn v-if="status === 'Idle'" color="success" class="mt-4" block @click="start"> {{ $t('control.start') }} </v-btn>
+          <v-btn v-if="status === 'Idle' || status === 'SAFETY TRIP'" color="success" class="mt-4" block :disabled="safetyTrip" @click="start"> {{ $t('control.start') }} </v-btn>
           <v-btn v-else color="error" class="mt-4" block @click="stop"> {{ $t('control.stop') }} </v-btn>
         </v-col>
         <v-col cols="12" md="4">
@@ -839,13 +1050,13 @@ const labelTargetTemp = computed(() => {
             color="info"
             class="mt-4"
             block
-            :disabled="!scheduleIsActive || pauseTogglePending"
+            :disabled="!scheduleIsActive || pauseTogglePending || safetyTrip"
             @click="togglePauseResume">
             {{ status === 'PAUSED' ? $t('control.resume') : $t('control.pause') }}
           </v-btn>
         </v-col>
         <v-col cols="12" md="4">
-          <v-btn color="warning" class="mt-4" block :disabled="!canAdvanceStep" @click="advanceScheduleStep">
+          <v-btn color="warning" class="mt-4" block :disabled="!canAdvanceStep || safetyTrip" @click="advanceScheduleStep">
             {{ $t('control.advance_step') }}
           </v-btn>
         </v-col>
@@ -863,6 +1074,51 @@ const labelTargetTemp = computed(() => {
           <v-text-field type="number" :label="$t('control.set_override_output')" @change="changeOverrideOutput" />
         </v-col>
 
+      </v-row>
+
+      <div class="text-subtitle-2 mt-6 mb-2">{{ $t("control.heating_elements") }}</div>
+      <v-divider :thickness="7" />
+      <v-row class="mt-2">
+        <v-col v-for="heater in heaterOutputs" :key="heater.pin" cols="12" md="4">
+          <v-card variant="outlined">
+            <v-card-title>{{ heater.name }} (GPIO {{ heater.pin }})</v-card-title>
+            <v-card-text>
+              <div>{{ $t("control.element_status") }}: {{ heater.on ? $t("control.element_on") : $t("control.element_off") }}</div>
+              <div>{{ $t("control.element_duty") }}: {{ heater.duty }}%</div>
+              <div>{{ $t("control.element_power") }}: {{ heater.powerWattage }} W / {{ heater.wattage }} W</div>
+            </v-card-text>
+          </v-card>
+        </v-col>
+        <v-col cols="12" md="4">
+          <v-card variant="outlined">
+            <v-card-title>{{ $t("control.combined_power") }}</v-card-title>
+            <v-card-text class="text-h5">{{ combinedWattage }} W</v-card-text>
+          </v-card>
+        </v-col>
+      </v-row>
+      <v-row>
+        <v-col cols="12" md="6">
+          <v-slider
+            v-model="boilPowerPercent"
+            :label="$t('control.boil_power')"
+            min="0"
+            max="100"
+            step="1"
+            thumb-label="always"
+            :disabled="boilControlDisabled"
+            @update:model-value="boilPowerDirty = true"
+            @end="saveBoilPower" />
+        </v-col>
+        <v-col cols="12" md="4">
+          <v-btn
+            class="mt-2"
+            block
+            :color="boilSecondElementEnabled ? 'error' : 'success'"
+            :disabled="boilControlDisabled"
+            @click="toggleBoilSecondElement">
+            {{ boilSecondElementEnabled ? $t("control.boil_element_off") : $t("control.boil_element_on") }}
+          </v-btn>
+        </v-col>
       </v-row>
 
       <div class="text-subtitle-2 mt-4 mb-2">{{ $t('control.stir_control') }}</div>

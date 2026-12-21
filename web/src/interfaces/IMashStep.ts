@@ -1,3 +1,5 @@
+import type { IBoilAddition } from "./IBoilAddition";
+
 export interface IMashStep {
   index: number;
   name: string;
@@ -7,6 +9,7 @@ export interface IMashStep {
   extendStepTimeIfNeeded: boolean;
   allowBoost: boolean;
   boil: boolean;
+  additions: Array<IBoilAddition>;
 }
 
 export const defaultMashStep: IMashStep = {
@@ -18,4 +21,5 @@ export const defaultMashStep: IMashStep = {
   extendStepTimeIfNeeded: true,
   allowBoost: false,
   boil: false,
+  additions: [],
 };

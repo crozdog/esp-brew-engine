@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import type WebConn from "@/helpers/webConn";
 import type { IApiResult } from "@/interfaces/IApiResult";
+import type { IBoilAddition } from "@/interfaces/IBoilAddition";
 import type { IClientSettings } from "@/interfaces/IClientSettings";
 import type { IHeater } from "@/interfaces/IHeater";
 import type { IMashSchedule } from "@/interfaces/IMashSchedule";
@@ -77,6 +78,19 @@ const isNumber = (value: unknown): value is number =>
 const isBoolean = (value: unknown): value is boolean =>
 	typeof value === "boolean";
 const isString = (value: unknown): value is string => typeof value === "string";
+const isOptionalNumber = (record: Record<string, unknown>, key: string) =>
+	record[key] === undefined || isNumber(record[key]);
+
+const isBoilAddition = (value: unknown): value is IBoilAddition =>
+	isRecord(value) &&
+	isString(value.name) &&
+	value.name.trim().length > 0 &&
+	isNumber(value.timeRemainingMinutes) &&
+	Number.isInteger(value.timeRemainingMinutes) &&
+	value.timeRemainingMinutes >= 0 &&
+	value.timeRemainingMinutes <= 1440 &&
+	isBoolean(value.alerted) &&
+	isBoolean(value.acknowledged);
 
 const isMashStep = (value: unknown) =>
 	isRecord(value) &&
@@ -87,7 +101,9 @@ const isMashStep = (value: unknown) =>
 	isNumber(value.time) &&
 	isBoolean(value.extendStepTimeIfNeeded) &&
 	(value.allowBoost === undefined || isBoolean(value.allowBoost)) &&
-	(value.boil === undefined || isBoolean(value.boil));
+	(value.boil === undefined || isBoolean(value.boil)) &&
+	(value.additions === undefined ||
+		(Array.isArray(value.additions) && value.additions.every(isBoilAddition)));
 
 const isNotification = (value: unknown) =>
 	isRecord(value) &&
@@ -141,6 +157,21 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 		isNumber(systemSettings.nextScheduleButtonPin) &&
 		(systemSettings.advanceStepButtonPin === undefined ||
 			isNumber(systemSettings.advanceStepButtonPin)) &&
+		isOptionalNumber(systemSettings, "rampThresholdC") &&
+		isOptionalNumber(systemSettings, "boilTriggerC") &&
+		isOptionalNumber(systemSettings, "boilSoftStartPowerPercent") &&
+		isOptionalNumber(systemSettings, "boilSoftStartDurationMin") &&
+		isOptionalNumber(systemSettings, "boilSteadyPowerPercent") &&
+		isOptionalNumber(systemSettings, "sensorFaultTimeoutSec") &&
+		isOptionalNumber(systemSettings, "probeMinC") &&
+		isOptionalNumber(systemSettings, "probeMaxC") &&
+		isOptionalNumber(systemSettings, "dryRunDutyThresholdPercent") &&
+		isOptionalNumber(systemSettings, "dryRunActiveTimeSec") &&
+		isOptionalNumber(systemSettings, "dryRunDualRiseCPerMin") &&
+		isOptionalNumber(systemSettings, "dryRunSingleRiseCPerMin") &&
+		isOptionalNumber(systemSettings, "dryRunNoRiseMinC") &&
+		isOptionalNumber(systemSettings, "dryRunNoRiseTimeSec") &&
+		isOptionalNumber(systemSettings, "dryRunNoRiseMaxTempC") &&
 		isNumber(systemSettings.buzzerPin) &&
 		isNumber(systemSettings.buzzerTime) &&
 		isBoolean(systemSettings.invertOutputs) &&
@@ -304,6 +335,28 @@ const restoreBackup = async () => {
 		await request("SaveSystemSettings", {
 			...config.systemSettings,
 			advanceStepButtonPin: config.systemSettings.advanceStepButtonPin ?? 27,
+			rampThresholdC: config.systemSettings.rampThresholdC ?? 3,
+			boilTriggerC: config.systemSettings.boilTriggerC ?? 98.5,
+			boilSoftStartPowerPercent:
+				config.systemSettings.boilSoftStartPowerPercent ?? 65,
+			boilSoftStartDurationMin:
+				config.systemSettings.boilSoftStartDurationMin ?? 5,
+			boilSteadyPowerPercent:
+				config.systemSettings.boilSteadyPowerPercent ?? 85,
+			sensorFaultTimeoutSec: config.systemSettings.sensorFaultTimeoutSec ?? 3,
+			probeMinC: config.systemSettings.probeMinC ?? -5,
+			probeMaxC: config.systemSettings.probeMaxC ?? 115,
+			dryRunDutyThresholdPercent:
+				config.systemSettings.dryRunDutyThresholdPercent ?? 50,
+			dryRunActiveTimeSec: config.systemSettings.dryRunActiveTimeSec ?? 60,
+			dryRunDualRiseCPerMin:
+				config.systemSettings.dryRunDualRiseCPerMin ?? 15,
+			dryRunSingleRiseCPerMin:
+				config.systemSettings.dryRunSingleRiseCPerMin ?? 8,
+			dryRunNoRiseMinC: config.systemSettings.dryRunNoRiseMinC ?? 0.2,
+			dryRunNoRiseTimeSec: config.systemSettings.dryRunNoRiseTimeSec ?? 180,
+			dryRunNoRiseMaxTempC:
+				config.systemSettings.dryRunNoRiseMaxTempC ?? 95,
 		});
 		currentSection = t("configurationBackup.wifi_settings");
 		await request("SaveWifiSettings", config.wifiSettings);
