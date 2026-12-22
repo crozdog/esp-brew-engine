@@ -33,5 +33,15 @@ export interface ISystemSettings {
   probeDifferentialLimitC: number;
   batchVolumeLitres: number;
   timezone: string;
+  notifyProvider: "none" | "ntfy" | "telegram" | "both";
+  ntfyServer: string;
   ntfyTopic: string;
+  ntfyToken: string;
+  telegramBotToken: string;
+  telegramChatId: string;
+  notifyStrikeReady: boolean;
+  notifyHopAlert: boolean;
+  notifyStepComplete: boolean;
+  notifyBrewComplete: boolean;
+  notifySafetyTrip: boolean;
 }

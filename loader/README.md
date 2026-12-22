@@ -9,7 +9,7 @@ Its a simple webinterface to update the firmware, the reason for this is that mo
 
 ## Firmware v1.7.1
 
-The loader can upload the v1.7.1 ESP Brew Engine firmware. This release adds independent Mash and Boil PID profiles with profile-specific auto-tuning, Auto PID / Manual Boil Power control, interval-pump and probe-differential heating interlocks, scheduled strike-water starts with dough-in confirmation, and the refreshed 20×4 LCD status display. It also includes the v1.7.0 dual-element safety, GPIO controls, timed boil additions, and Brewfather JSON / BeerXML recipe import. Upload the application firmware through the loader's web page as described below.
+The loader can upload the v1.7.1 ESP Brew Engine firmware. This release adds independent Mash and Boil PID profiles with profile-specific auto-tuning, Auto PID / Manual Boil Power control, ntfy.sh and Telegram push notifications with configurable event triggers, interval-pump and probe-differential heating interlocks, scheduled strike-water starts with dough-in confirmation, and the refreshed 20×4 LCD status display. It also includes the v1.7.0 dual-element safety, GPIO controls, timed boil additions, and Brewfather JSON / BeerXML recipe import. Upload the application firmware through the loader's web page as described below.
 
 ## Supported Devices
 

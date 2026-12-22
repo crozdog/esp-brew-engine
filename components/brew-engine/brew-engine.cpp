@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <limits>
 #include "esp_rom_sys.h"
 #include "esp_http_client.h"
@@ -613,7 +615,17 @@ void BrewEngine::readSystemSettings()
 	this->probeDifferentialLimitC = this->settingsManager->Read("probeDiffC10", (uint16_t)35) / 10.0f;
 	this->batchVolumeLitres = this->settingsManager->Read("batchLitres10", (uint16_t)400) / 10.0f;
 	this->timezone = this->settingsManager->Read("timezone", (string)"AEST-10");
+	this->notifyProvider = this->settingsManager->Read("nProv", (string)"ntfy");
+	this->ntfyServer = this->settingsManager->Read("nServer", (string)"https://ntfy.sh");
 	this->ntfyTopic = this->settingsManager->Read("ntfyTopic", (string)"");
+	this->ntfyToken = this->settingsManager->Read("nToken", (string)"");
+	this->telegramBotToken = this->settingsManager->Read("tgBot", (string)"");
+	this->telegramChatId = this->settingsManager->Read("tgChat", (string)"");
+	this->notifyStrikeReady = this->settingsManager->Read("nStrike", true);
+	this->notifyHopAlert = this->settingsManager->Read("nHop", true);
+	this->notifyStepComplete = this->settingsManager->Read("nStep", true);
+	this->notifyBrewComplete = this->settingsManager->Read("nBrew", true);
+	this->notifySafetyTrip = this->settingsManager->Read("nSafety", true);
 	setenv("TZ", this->timezone.c_str(), 1);
 	tzset();
 
@@ -660,6 +672,11 @@ void BrewEngine::readSystemSettings()
 		this->probeDifferentialLimitC = 3.5f;
 	if (!validRange(this->batchVolumeLitres, 1.0, 1000.0))
 		this->batchVolumeLitres = 40.0f;
+	if (this->notifyProvider != "none" && this->notifyProvider != "ntfy" &&
+		this->notifyProvider != "telegram" && this->notifyProvider != "both")
+		this->notifyProvider = "ntfy";
+	if (this->ntfyServer.empty() || this->ntfyServer.rfind("https://", 0) != 0)
+		this->ntfyServer = "https://ntfy.sh";
 
 	if (this->settingsManager->Read("safetyTrip", false))
 	{
@@ -747,6 +764,16 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 	}
 	string requestedTimezone;
 	string requestedNtfyTopic;
+	string requestedNotifyProvider = this->notifyProvider;
+	string requestedNtfyServer = this->ntfyServer;
+	string requestedNtfyToken = this->ntfyToken;
+	string requestedTelegramBotToken = this->telegramBotToken;
+	string requestedTelegramChatId = this->telegramChatId;
+	bool requestedNotifyStrikeReady = this->notifyStrikeReady;
+	bool requestedNotifyHopAlert = this->notifyHopAlert;
+	bool requestedNotifyStepComplete = this->notifyStepComplete;
+	bool requestedNotifyBrewComplete = this->notifyBrewComplete;
+	bool requestedNotifySafetyTrip = this->notifySafetyTrip;
 	if (config.contains("timezone"))
 	{
 		if (!config["timezone"].is_string())
@@ -764,6 +791,68 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 		if (requestedNtfyTopic.size() > 64 ||
 			requestedNtfyTopic.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
 			return "ntfy topic may contain only letters, numbers, underscores, and hyphens.";
+	}
+	if (config.contains("notifyProvider"))
+	{
+		if (!config["notifyProvider"].is_string())
+			return "Notification provider must be a string.";
+		requestedNotifyProvider = config["notifyProvider"].get<string>();
+		if (requestedNotifyProvider != "none" && requestedNotifyProvider != "ntfy" &&
+			requestedNotifyProvider != "telegram" && requestedNotifyProvider != "both")
+			return "Notification provider must be none, ntfy, telegram, or both.";
+	}
+	if (config.contains("ntfyServer"))
+	{
+		if (!config["ntfyServer"].is_string())
+			return "ntfy server must be a string.";
+		requestedNtfyServer = config["ntfyServer"].get<string>();
+		if (requestedNtfyServer.size() > 256 || requestedNtfyServer.rfind("https://", 0) != 0 ||
+			requestedNtfyServer.find_first_of("\r\n \t?#@") != string::npos)
+			return "ntfy server must be a valid HTTPS base URL.";
+		while (requestedNtfyServer.size() > 8 && requestedNtfyServer.back() == '/')
+			requestedNtfyServer.pop_back();
+	}
+	if (config.contains("ntfyToken"))
+	{
+		if (!config["ntfyToken"].is_string())
+			return "ntfy bearer token must be a string.";
+		requestedNtfyToken = config["ntfyToken"].get<string>();
+		if (requestedNtfyToken.size() > 512 || requestedNtfyToken.find_first_of("\r\n") != string::npos)
+			return "ntfy bearer token is invalid.";
+	}
+	if (config.contains("telegramBotToken"))
+	{
+		if (!config["telegramBotToken"].is_string())
+			return "Telegram bot token must be a string.";
+		requestedTelegramBotToken = config["telegramBotToken"].get<string>();
+		if (requestedTelegramBotToken.size() > 256 ||
+			requestedTelegramBotToken.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_-") != string::npos)
+			return "Telegram bot token contains invalid characters.";
+	}
+	if (config.contains("telegramChatId"))
+	{
+		if (!config["telegramChatId"].is_string())
+			return "Telegram chat ID must be a string.";
+		requestedTelegramChatId = config["telegramChatId"].get<string>();
+		if (requestedTelegramChatId.size() > 64 ||
+			requestedTelegramChatId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
+			return "Telegram chat ID contains invalid characters.";
+	}
+	const std::pair<const char *, bool *> notificationTriggers[] = {
+		{"notifyStrikeReady", &requestedNotifyStrikeReady},
+		{"notifyHopAlert", &requestedNotifyHopAlert},
+		{"notifyStepComplete", &requestedNotifyStepComplete},
+		{"notifyBrewComplete", &requestedNotifyBrewComplete},
+		{"notifySafetyTrip", &requestedNotifySafetyTrip},
+	};
+	for (const auto &[key, value] : notificationTriggers)
+	{
+		if (config.contains(key))
+		{
+			if (!config[key].is_boolean())
+				return string("Expected a boolean for ") + key + ".";
+			*value = config[key].get<bool>();
+		}
 	}
 
 	const auto writeUint8 = [this, &config](const char *key, const char *storageKey, uint8_t &setting)
@@ -827,10 +916,55 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 		setenv("TZ", this->timezone.c_str(), 1);
 		tzset();
 	}
-	if (config.contains("ntfyTopic"))
 	{
-		this->ntfyTopic = requestedNtfyTopic;
-		this->settingsManager->Write("ntfyTopic", this->ntfyTopic);
+		std::lock_guard<std::mutex> lock(this->notificationConfigMutex);
+		if (config.contains("notifyProvider"))
+		{
+			this->notifyProvider = requestedNotifyProvider;
+			this->settingsManager->Write("nProv", this->notifyProvider);
+		}
+		if (config.contains("ntfyServer"))
+		{
+			this->ntfyServer = requestedNtfyServer;
+			this->settingsManager->Write("nServer", this->ntfyServer);
+		}
+		if (config.contains("ntfyTopic"))
+		{
+			this->ntfyTopic = requestedNtfyTopic;
+			this->settingsManager->Write("ntfyTopic", this->ntfyTopic);
+		}
+		if (config.contains("ntfyToken"))
+		{
+			this->ntfyToken = requestedNtfyToken;
+			this->settingsManager->Write("nToken", this->ntfyToken);
+		}
+		if (config.contains("telegramBotToken"))
+		{
+			this->telegramBotToken = requestedTelegramBotToken;
+			this->settingsManager->Write("tgBot", this->telegramBotToken);
+		}
+		if (config.contains("telegramChatId"))
+		{
+			this->telegramChatId = requestedTelegramChatId;
+			this->settingsManager->Write("tgChat", this->telegramChatId);
+		}
+		for (const auto &[key, value] : notificationTriggers)
+		{
+			if (config.contains(key))
+			{
+				bool &setting = key == string("notifyStrikeReady") ? this->notifyStrikeReady :
+					key == string("notifyHopAlert") ? this->notifyHopAlert :
+					key == string("notifyStepComplete") ? this->notifyStepComplete :
+					key == string("notifyBrewComplete") ? this->notifyBrewComplete :
+					this->notifySafetyTrip;
+				setting = *value;
+				const char *storageKey = key == string("notifyStrikeReady") ? "nStrike" :
+					key == string("notifyHopAlert") ? "nHop" :
+					key == string("notifyStepComplete") ? "nStep" :
+					key == string("notifyBrewComplete") ? "nBrew" : "nSafety";
+				this->settingsManager->Write(storageKey, setting);
+			}
+		}
 	}
 
 	if (!config["onewirePin"].is_null() && config["onewirePin"].is_number())
@@ -2030,6 +2164,7 @@ void BrewEngine::updateBoilAdditionAlerts(uint16_t scheduleStepIndex, bool isBoi
 	bool activeStep = false;
 	uint32_t remainingSeconds = 0;
 	bool anyAlertActive = false;
+	std::vector<string> newlyDueAdditions;
 
 	{
 		std::lock_guard<std::mutex> lock(this->boilAdditionMutex);
@@ -2046,6 +2181,7 @@ void BrewEngine::updateBoilAdditionAlerts(uint16_t scheduleStepIndex, bool isBoi
 				{
 					addition.alerted = true;
 					ESP_LOGI(TAG, "Boil addition alert: %s", addition.name.c_str());
+					newlyDueAdditions.push_back(addition.name);
 				}
 			}
 
@@ -2059,6 +2195,10 @@ void BrewEngine::updateBoilAdditionAlerts(uint16_t scheduleStepIndex, bool isBoi
 		this->currentBoilStepIndex = activeStep ? scheduleStepIndex : 0;
 		this->remainingBoilSeconds = activeStep ? remainingSeconds : 0;
 		this->boilAdditionAlertActive = anyAlertActive;
+	}
+	for (const auto &name : newlyDueAdditions)
+	{
+		this->queueNotification("Boil addition due", name + " is due now.", NotificationEvent::HopAlert);
 	}
 }
 
@@ -3023,6 +3163,7 @@ void BrewEngine::tripSafety(const string &reason)
 	this->settingsManager->Write("safetyReason", reason);
 	this->settingsManager->Write("safetyTrip", true);
 	ESP_LOGE(TAG, "Safety trip: %s", reason.c_str());
+	this->queueNotification("Critical safety interlock trip", reason, NotificationEvent::SafetyTrip);
 }
 
 void BrewEngine::monitorSafety()
@@ -3425,6 +3566,8 @@ void BrewEngine::controlLoop(void *arg)
 
 	// the pid needs to reset one step later so the next temp is set, oherwise it has a delay
 	bool resetPIDNextStep = false;
+	uint16_t lastNotifiedScheduleStep = std::numeric_limits<uint16_t>::max();
+	string lastNotifiedScheduleStepName;
 
 	// For boost mode to see if temp starts to drop
 	float prevTemperature = instance->temperature;
@@ -3445,6 +3588,18 @@ void BrewEngine::controlLoop(void *arg)
 			int nextStepIndex = instance->currentMashStep;
 
 			auto nextStep = instance->executionSteps.at(nextStepIndex);
+			if (nextStep->scheduleStepIndex != lastNotifiedScheduleStep)
+			{
+				if (lastNotifiedScheduleStep != std::numeric_limits<uint16_t>::max())
+				{
+					instance->queueNotification("Brew step completed",
+						lastNotifiedScheduleStepName + " completed.", NotificationEvent::StepComplete);
+				}
+				lastNotifiedScheduleStep = nextStep->scheduleStepIndex;
+				lastNotifiedScheduleStepName = nextStep->name;
+				instance->queueNotification("Brew step started",
+					nextStep->name + " started.", NotificationEvent::StepComplete);
+			}
 			instance->boilRun = nextStep->boil;
 			instance->activeHeatingProfile = nextStep->heatingProfile;
 			instance->updateStepPump(nextStep);
@@ -3484,10 +3639,9 @@ void BrewEngine::controlLoop(void *arg)
 					{
 						ESP_LOGW(TAG, "Could not start strike-ready chirp");
 					}
-					if (xTaskCreate(&BrewEngine::sendStrikeReadyNotification, "strike_ready_notify", 3072, instance, 4, NULL) != pdPASS)
-					{
-						ESP_LOGW(TAG, "Could not start strike-ready notification");
-					}
+					instance->queueNotification("Strike water ready",
+						"Strike water ready — confirm Dough-In to start mash timer",
+						NotificationEvent::StrikeReady);
 				}
 				if (instance->doughInPending)
 				{
@@ -3649,6 +3803,13 @@ void BrewEngine::controlLoop(void *arg)
 		{
 			// last step need to stop
 			ESP_LOGI(TAG, "Program Finished");
+			if (lastNotifiedScheduleStep != std::numeric_limits<uint16_t>::max())
+			{
+				instance->queueNotification("Brew step completed",
+					lastNotifiedScheduleStepName + " completed.", NotificationEvent::StepComplete);
+			}
+			instance->queueNotification("Brew schedule finished", "The brew schedule has finished.",
+				NotificationEvent::BrewComplete);
 			instance->stop();
 		}
 
@@ -3716,51 +3877,223 @@ void BrewEngine::chirp(void *arg)
 	vTaskDelete(NULL);
 }
 
-void BrewEngine::sendStrikeReadyNotification(void *arg)
+void BrewEngine::queueNotification(const string &title, const string &message, NotificationEvent event)
 {
-	BrewEngine *instance = (BrewEngine *)arg;
-	if (instance->ntfyTopic.empty())
+	bool enabled = false;
 	{
-		vTaskDelete(NULL);
-		return;
-	}
-
-	const string url = "https://ntfy.sh/" + instance->ntfyTopic;
-	const char *message = "Strike water ready — confirm Dough-In to start mash timer";
-	esp_http_client_config_t config = {};
-	config.url = url.c_str();
-	config.method = HTTP_METHOD_POST;
-	config.timeout_ms = 7000;
-	config.crt_bundle_attach = esp_crt_bundle_attach;
-	esp_http_client_handle_t client = esp_http_client_init(&config);
-	if (client == nullptr)
-	{
-		ESP_LOGE(TAG, "Could not initialize ntfy HTTP client");
-		vTaskDelete(NULL);
-		return;
-	}
-
-	esp_http_client_set_header(client, "Title", "Strike water ready");
-	esp_http_client_set_header(client, "Priority", "high");
-	esp_http_client_set_post_field(client, message, strlen(message));
-	esp_err_t err = esp_http_client_perform(client);
-	if (err != ESP_OK)
-	{
-		ESP_LOGE(TAG, "Strike-ready ntfy notification failed: %s", esp_err_to_name(err));
-	}
-	else
-	{
-		const int statusCode = esp_http_client_get_status_code(client);
-		if (statusCode < 200 || statusCode >= 300)
+		std::lock_guard<std::mutex> lock(this->notificationConfigMutex);
+		switch (event)
 		{
-			ESP_LOGE(TAG, "Strike-ready ntfy notification returned HTTP %d", statusCode);
+		case NotificationEvent::StrikeReady: enabled = this->notifyStrikeReady; break;
+		case NotificationEvent::HopAlert: enabled = this->notifyHopAlert; break;
+		case NotificationEvent::StepComplete: enabled = this->notifyStepComplete; break;
+		case NotificationEvent::BrewComplete: enabled = this->notifyBrewComplete; break;
+		case NotificationEvent::SafetyTrip: enabled = this->notifySafetyTrip; break;
+		}
+	}
+	if (!enabled)
+	{
+		return;
+	}
+
+	auto *payload = new (std::nothrow) NotificationPayload(this->notificationPayload(title, message));
+	if (payload == nullptr)
+	{
+		ESP_LOGE(TAG, "Could not allocate notification request");
+		return;
+	}
+	if (xTaskCreate(&BrewEngine::sendNotificationTask, "push_notify", 10240, payload, 4, NULL) != pdPASS)
+	{
+		delete payload;
+		ESP_LOGE(TAG, "Could not start notification task");
+	}
+}
+
+BrewEngine::NotificationPayload BrewEngine::notificationPayload(const string &title, const string &message) const
+{
+	std::lock_guard<std::mutex> lock(this->notificationConfigMutex);
+	return {
+		this->notifyProvider,
+		this->ntfyServer,
+		this->ntfyTopic,
+		this->ntfyToken,
+		this->telegramBotToken,
+		this->telegramChatId,
+		title,
+		message,
+	};
+}
+
+bool BrewEngine::deliverNotification(const NotificationPayload &payload, string &result)
+{
+	if (payload.provider == "none")
+	{
+		result = "Notifications are disabled.";
+		return false;
+	}
+
+	bool succeeded = true;
+	string failures;
+	const auto performRequest = [&failures, &succeeded](const string &url, const string &body,
+		const string &title, const string &bearerToken, bool jsonBody) -> bool
+	{
+		esp_http_client_config_t config = {};
+		config.url = url.c_str();
+		config.method = HTTP_METHOD_POST;
+		config.timeout_ms = 7000;
+		config.crt_bundle_attach = esp_crt_bundle_attach;
+		esp_http_client_handle_t client = esp_http_client_init(&config);
+		if (client == nullptr)
+		{
+			failures += failures.empty() ? "" : "; ";
+			failures += "Could not initialize HTTPS client.";
+			succeeded = false;
+			return false;
+		}
+		if (jsonBody)
+		{
+			esp_http_client_set_header(client, "Content-Type", "application/json");
+		}
+		if (!title.empty())
+		{
+			esp_http_client_set_header(client, "Title", title.c_str());
+		}
+		if (!bearerToken.empty())
+		{
+			const string authorization = "Bearer " + bearerToken;
+			esp_http_client_set_header(client, "Authorization", authorization.c_str());
+		}
+		esp_http_client_set_post_field(client, body.c_str(), body.size());
+		const esp_err_t err = esp_http_client_perform(client);
+		const int statusCode = err == ESP_OK ? esp_http_client_get_status_code(client) : 0;
+		esp_http_client_cleanup(client);
+		if (err != ESP_OK || statusCode < 200 || statusCode >= 300)
+		{
+			failures += failures.empty() ? "" : "; ";
+			failures += err != ESP_OK
+				? string("HTTPS request failed: ") + esp_err_to_name(err)
+				: string("Notification service returned HTTP ") + std::to_string(statusCode) + ".";
+			succeeded = false;
+			return false;
+		}
+		return true;
+	};
+
+	if (payload.provider == "ntfy" || payload.provider == "both")
+	{
+		if (payload.ntfyTopic.empty())
+		{
+			failures += failures.empty() ? "" : "; ";
+			failures += "ntfy topic is required.";
+			succeeded = false;
 		}
 		else
 		{
+			string server = payload.ntfyServer;
+			while (server.size() > 8 && server.back() == '/')
+			{
+				server.pop_back();
+			}
+			const string url = server + "/" + payload.ntfyTopic;
+			performRequest(url, payload.message, payload.title, payload.ntfyToken, false);
 		}
 	}
-	esp_http_client_cleanup(client);
+	if (payload.provider == "telegram" || payload.provider == "both")
+	{
+		if (payload.telegramBotToken.empty() || payload.telegramChatId.empty())
+		{
+			failures += failures.empty() ? "" : "; ";
+			failures += "Telegram bot token and chat ID are required.";
+			succeeded = false;
+		}
+		else
+		{
+			const string url = "https://api.telegram.org/bot" + payload.telegramBotToken + "/sendMessage";
+			const string body = json{{"chat_id", payload.telegramChatId}, {"text", payload.message}}.dump();
+			performRequest(url, body, "", "", true);
+		}
+	}
+	if (succeeded)
+	{
+		result = "Notification sent successfully.";
+		return true;
+	}
+	result = failures.empty() ? "Notification provider is invalid." : failures;
+	return false;
+}
+
+void BrewEngine::sendNotificationTask(void *arg)
+{
+	std::unique_ptr<NotificationPayload> request(static_cast<NotificationPayload *>(arg));
+	const NotificationPayload payload = *request;
+	request.reset();
+	string result;
+	if (!deliverNotification(payload, result))
+	{
+		ESP_LOGE(TAG, "Outbound notification failed: %s", result.c_str());
+	}
 	vTaskDelete(NULL);
+}
+
+json BrewEngine::testNotification(const json &data)
+{
+	NotificationPayload payload = this->notificationPayload("ESP Brew Engine test", "Test push notification from ESP Brew Engine.");
+	if (!data.is_null() && !data.is_object())
+	{
+		return {{"ok", false}, {"message", "Notification test settings must be a JSON object."}};
+	}
+
+	const auto overrideString = [&data](const char *key, string &setting) -> bool
+	{
+		if (!data.contains(key))
+		{
+			return true;
+		}
+		if (!data[key].is_string())
+		{
+			return false;
+		}
+		setting = data[key].get<string>();
+		return true;
+	};
+	if (!overrideString("notifyProvider", payload.provider) ||
+		!overrideString("ntfyServer", payload.ntfyServer) ||
+		!overrideString("ntfyTopic", payload.ntfyTopic) ||
+		!overrideString("ntfyToken", payload.ntfyToken) ||
+		!overrideString("telegramBotToken", payload.telegramBotToken) ||
+		!overrideString("telegramChatId", payload.telegramChatId))
+	{
+		return {{"ok", false}, {"message", "Notification credentials must be strings."}};
+	}
+	if (payload.provider != "none" && payload.provider != "ntfy" &&
+		payload.provider != "telegram" && payload.provider != "both")
+	{
+		return {{"ok", false}, {"message", "Notification provider must be none, ntfy, telegram, or both."}};
+	}
+	if (payload.provider == "ntfy" || payload.provider == "both")
+	{
+		if (payload.ntfyServer.size() > 256 || payload.ntfyServer.rfind("https://", 0) != 0 ||
+			payload.ntfyServer.find_first_of("\r\n \t?#@") != string::npos ||
+			payload.ntfyTopic.empty() || payload.ntfyTopic.size() > 64 ||
+			payload.ntfyTopic.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos ||
+			payload.ntfyToken.size() > 512 || payload.ntfyToken.find_first_of("\r\n") != string::npos)
+		{
+			return {{"ok", false}, {"message", "Check the ntfy HTTPS server, topic, and optional bearer token."}};
+		}
+	}
+	if (payload.provider == "telegram" || payload.provider == "both")
+	{
+		if (payload.telegramBotToken.empty() || payload.telegramBotToken.size() > 256 ||
+			payload.telegramBotToken.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_-") != string::npos ||
+			payload.telegramChatId.empty() || payload.telegramChatId.size() > 64 ||
+			payload.telegramChatId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
+		{
+			return {{"ok", false}, {"message", "Check the Telegram bot token and chat ID."}};
+		}
+	}
+	string message;
+	const bool ok = deliverNotification(payload, message);
+	return {{"ok", ok}, {"message", message}};
 }
 
 void BrewEngine::pidAutoTuneLoop(void *arg)
@@ -4004,14 +4337,11 @@ void BrewEngine::boilAdditionAlarmLoop(void *arg)
 
 string BrewEngine::processCommand(const string &payLoad)
 {
-	ESP_LOGD(TAG, "payLoad %s", payLoad.c_str());
-
 	json jCommand = json::parse(payLoad);
 	string command = jCommand["command"];
 	json data = jCommand["data"];
 
 	ESP_LOGD(TAG, "processCommand %s", command.c_str());
-	ESP_LOGD(TAG, "data %s", data.dump().c_str());
 
 	json resultData = {};
 	string message = "";
@@ -4745,8 +5075,22 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"probeDifferentialLimitC", this->probeDifferentialLimitC},
 			{"batchVolumeLitres", this->batchVolumeLitres},
 			{"timezone", this->timezone},
-			{"ntfyTopic", this->ntfyTopic},
 		};
+		const auto notificationSettings = this->notificationPayload("", "");
+		resultData["notifyProvider"] = notificationSettings.provider;
+		resultData["ntfyServer"] = notificationSettings.ntfyServer;
+		resultData["ntfyTopic"] = notificationSettings.ntfyTopic;
+		resultData["ntfyToken"] = notificationSettings.ntfyToken;
+		resultData["telegramBotToken"] = notificationSettings.telegramBotToken;
+		resultData["telegramChatId"] = notificationSettings.telegramChatId;
+		{
+			std::lock_guard<std::mutex> lock(this->notificationConfigMutex);
+			resultData["notifyStrikeReady"] = this->notifyStrikeReady;
+			resultData["notifyHopAlert"] = this->notifyHopAlert;
+			resultData["notifyStepComplete"] = this->notifyStepComplete;
+			resultData["notifyBrewComplete"] = this->notifyBrewComplete;
+			resultData["notifySafetyTrip"] = this->notifySafetyTrip;
+		}
 	}
 	else if (command == "SaveSystemSettings")
 	{
@@ -4821,10 +5165,20 @@ httpd_handle_t BrewEngine::startWebserver(void)
 	postUri.method = HTTP_POST;
 	postUri.handler = this->apiPostHandler;
 
+	httpd_uri_t notificationTestUri = {};
+	notificationTestUri.uri = "/api/notifications/test";
+	notificationTestUri.method = HTTP_POST;
+	notificationTestUri.handler = this->notificationTestHandler;
+
 	httpd_uri_t optionsUri;
 	optionsUri.uri = "/api";
 	optionsUri.method = HTTP_OPTIONS;
 	optionsUri.handler = this->apiOptionsHandler;
+
+	httpd_uri_t notificationTestOptionsUri = {};
+	notificationTestOptionsUri.uri = "/api/notifications/test";
+	notificationTestOptionsUri.method = HTTP_OPTIONS;
+	notificationTestOptionsUri.handler = this->notificationTestOptionsHandler;
 
 	httpd_uri_t otherUri;
 	otherUri.uri = "/*";
@@ -4848,6 +5202,8 @@ httpd_handle_t BrewEngine::startWebserver(void)
 		httpd_register_uri_handler(server, &otherUri);
 		httpd_register_uri_handler(server, &postUri);
 		httpd_register_uri_handler(server, &optionsUri);
+		httpd_register_uri_handler(server, &notificationTestUri);
+		httpd_register_uri_handler(server, &notificationTestOptionsUri);
 		return server;
 	}
 
@@ -4962,6 +5318,51 @@ esp_err_t BrewEngine::apiPostHandler(httpd_req_t *req)
 	return ESP_OK;
 }
 
+esp_err_t BrewEngine::notificationTestHandler(httpd_req_t *req)
+{
+	httpd_resp_set_type(req, "application/json");
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+	if (req->content_len > 4096)
+	{
+		httpd_resp_set_status(req, "400 Bad Request");
+		httpd_resp_sendstr(req, R"({"ok":false,"message":"Request body must not exceed 4096 bytes."})");
+		return ESP_OK;
+	}
+
+	string body;
+	body.reserve(req->content_len);
+	char buffer[512];
+	size_t remaining = req->content_len;
+	while (remaining > 0)
+	{
+		const size_t chunk = std::min(remaining, sizeof(buffer));
+		const int received = httpd_req_recv(req, buffer, chunk);
+		if (received <= 0)
+		{
+			if (received == HTTPD_SOCK_ERR_TIMEOUT)
+			{
+				continue;
+			}
+			return ESP_FAIL;
+		}
+		body.append(buffer, received);
+		remaining -= (size_t)received;
+	}
+
+	json result;
+	try
+	{
+		result = mainInstance->testNotification(body.empty() ? json::object() : json::parse(body));
+	}
+	catch (const json::exception &error)
+	{
+		result = {{"ok", false}, {"message", string("Invalid JSON request: ") + error.what()}};
+		httpd_resp_set_status(req, "400 Bad Request");
+	}
+	httpd_resp_sendstr(req, result.dump().c_str());
+	return ESP_OK;
+}
+
 // needed for cors
 esp_err_t BrewEngine::apiOptionsHandler(httpd_req_t *req)
 {
@@ -4976,6 +5377,18 @@ esp_err_t BrewEngine::apiOptionsHandler(httpd_req_t *req)
 	httpd_resp_set_status(req, "204");
 	httpd_resp_sendstr(req, returnBuf);
 
+	return ESP_OK;
+}
+
+esp_err_t BrewEngine::notificationTestOptionsHandler(httpd_req_t *req)
+{
+	httpd_resp_set_type(req, "application/json");
+	httpd_resp_set_hdr(req, "Access-Control-Max-Age", "1728000");
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "POST, OPTIONS");
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type,Accept,Origin");
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+	httpd_resp_set_status(req, "204");
+	httpd_resp_send(req, NULL, 0);
 	return ESP_OK;
 }
 

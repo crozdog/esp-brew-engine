@@ -43,7 +43,17 @@ const systemSettings = ref<ISystemSettings>({
   probeDifferentialLimitC: 3.5,
   batchVolumeLitres: 40,
   timezone: "AEST-10",
+  notifyProvider: "ntfy",
+  ntfyServer: "https://ntfy.sh",
   ntfyTopic: "",
+  ntfyToken: "",
+  telegramBotToken: "",
+  telegramChatId: "",
+  notifyStrikeReady: true,
+  notifyHopAlert: true,
+  notifyStepComplete: true,
+  notifyBrewComplete: true,
+  notifySafetyTrip: true,
 });
 
 // is same as enum TemperatureScale, but this wel never change, converting enum to options would be wastefull
@@ -56,6 +66,9 @@ const alert = ref<string>("");
 const alertType = ref<"error" | "success" | "warning" | "info">("info");
 
 const dialogFactoryReset = ref<boolean>(false);
+const notificationTestBusy = ref(false);
+const notificationTestMessage = ref("");
+const notificationTestSuccess = ref<boolean | null>(null);
 
 const getData = async () => {
   const requestData = {
@@ -76,6 +89,34 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {});
+
+const sendTestNotification = async () => {
+  notificationTestBusy.value = true;
+  notificationTestMessage.value = "";
+  notificationTestSuccess.value = null;
+  try {
+    const response = await fetch(`${webConn?.rootUrl ?? "/"}api/notifications/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        notifyProvider: systemSettings.value.notifyProvider,
+        ntfyServer: systemSettings.value.ntfyServer,
+        ntfyTopic: systemSettings.value.ntfyTopic,
+        ntfyToken: systemSettings.value.ntfyToken,
+        telegramBotToken: systemSettings.value.telegramBotToken,
+        telegramChatId: systemSettings.value.telegramChatId,
+      }),
+    });
+    const result: { ok?: boolean; message?: string } = await response.json();
+    notificationTestSuccess.value = response.ok && result.ok === true;
+    notificationTestMessage.value = result.message ?? t("systemSettings.notification_test_unknown");
+  } catch (error) {
+    notificationTestSuccess.value = false;
+    notificationTestMessage.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    notificationTestBusy.value = false;
+  }
+};
 
 const save = async () => {
   if (systemSettings.value == null) {
@@ -442,13 +483,71 @@ const scaleChanged = () => {
             :label='t("systemSettings.timezone")'
             placeholder="AEST-10" />
         </v-col>
-        <v-col cols="12" md="3">
-          <v-text-field
-            v-model="systemSettings.ntfyTopic"
-            :label='t("systemSettings.ntfy_topic")'
-            placeholder="my-private-brew-topic" />
-        </v-col>
       </v-row>
+
+      <v-card variant="outlined" class="mt-6">
+        <v-card-title>{{ t("systemSettings.push_notifications") }}</v-card-title>
+        <v-card-text>
+          <v-row>
+            <v-col cols="12" md="4">
+              <v-select
+                v-model="systemSettings.notifyProvider"
+                :items="[
+                  { title: t('systemSettings.notify_provider_none'), value: 'none' },
+                  { title: 'ntfy.sh', value: 'ntfy' },
+                  { title: 'Telegram', value: 'telegram' },
+                  { title: t('systemSettings.notify_provider_both'), value: 'both' },
+                ]"
+                :label='t("systemSettings.notify_provider")' />
+            </v-col>
+          </v-row>
+
+          <v-row v-if="systemSettings.notifyProvider === 'ntfy' || systemSettings.notifyProvider === 'both'">
+            <v-col cols="12"><div class="text-subtitle-2">{{ t("systemSettings.ntfy_settings") }}</div></v-col>
+            <v-col cols="12" md="4">
+              <v-text-field v-model="systemSettings.ntfyServer" :label='t("systemSettings.ntfy_server")' placeholder="https://ntfy.sh" />
+            </v-col>
+            <v-col cols="12" md="4">
+              <v-text-field v-model="systemSettings.ntfyTopic" :label='t("systemSettings.ntfy_topic")' placeholder="my-private-brew-topic" />
+            </v-col>
+            <v-col cols="12" md="4">
+              <v-text-field v-model="systemSettings.ntfyToken" type="password" autocomplete="new-password" :label='t("systemSettings.ntfy_token")' />
+            </v-col>
+          </v-row>
+
+          <v-row v-if="systemSettings.notifyProvider === 'telegram' || systemSettings.notifyProvider === 'both'">
+            <v-col cols="12"><div class="text-subtitle-2">{{ t("systemSettings.telegram_settings") }}</div></v-col>
+            <v-col cols="12" md="6">
+              <v-text-field v-model="systemSettings.telegramBotToken" type="password" autocomplete="new-password" :label='t("systemSettings.telegram_bot_token")' />
+            </v-col>
+            <v-col cols="12" md="6">
+              <v-text-field v-model="systemSettings.telegramChatId" :label='t("systemSettings.telegram_chat_id")' />
+            </v-col>
+          </v-row>
+
+          <div class="text-subtitle-2 mt-2 mb-2">{{ t("systemSettings.notification_triggers") }}</div>
+          <v-row>
+            <v-col cols="12" md="6"><v-checkbox v-model="systemSettings.notifyStrikeReady" hide-details :label='t("systemSettings.notify_strike_ready")' /></v-col>
+            <v-col cols="12" md="6"><v-checkbox v-model="systemSettings.notifyHopAlert" hide-details :label='t("systemSettings.notify_hop_alert")' /></v-col>
+            <v-col cols="12" md="6"><v-checkbox v-model="systemSettings.notifyStepComplete" hide-details :label='t("systemSettings.notify_step_complete")' /></v-col>
+            <v-col cols="12" md="6"><v-checkbox v-model="systemSettings.notifyBrewComplete" hide-details :label='t("systemSettings.notify_brew_complete")' /></v-col>
+            <v-col cols="12" md="6"><v-checkbox v-model="systemSettings.notifySafetyTrip" hide-details :label='t("systemSettings.notify_safety_trip")' /></v-col>
+          </v-row>
+
+          <v-row align="center">
+            <v-col cols="12" md="4">
+              <v-btn color="primary" :loading="notificationTestBusy" :disabled="systemSettings.notifyProvider === 'none'" @click="sendTestNotification">
+                {{ t("systemSettings.send_test_notification") }}
+              </v-btn>
+            </v-col>
+            <v-col cols="12" md="8">
+              <v-alert v-if="notificationTestMessage" :type="notificationTestSuccess ? 'success' : 'error'" density="compact">
+                {{ notificationTestMessage }}
+              </v-alert>
+            </v-col>
+          </v-row>
+        </v-card-text>
+      </v-card>
 
       <v-row>
         <v-col cols="12" md="3">

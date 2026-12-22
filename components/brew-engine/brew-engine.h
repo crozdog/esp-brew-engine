@@ -89,7 +89,28 @@ private:
     static void boilAdditionAlarmLoop(void *arg);
     static void scheduledStartLoop(void *arg);
     static void pidAutoTuneLoop(void *arg);
-    static void sendStrikeReadyNotification(void *arg);
+    static void sendNotificationTask(void *arg);
+    static esp_err_t notificationTestHandler(httpd_req_t *req);
+
+    struct NotificationPayload
+    {
+        string provider;
+        string ntfyServer;
+        string ntfyTopic;
+        string ntfyToken;
+        string telegramBotToken;
+        string telegramChatId;
+        string title;
+        string message;
+    };
+    enum class NotificationEvent
+    {
+        StrikeReady,
+        HopAlert,
+        StepComplete,
+        BrewComplete,
+        SafetyTrip
+    };
 
     void readTempSensorSettings();
     void detectOnewireTemperatureSensors();
@@ -101,6 +122,10 @@ private:
     esp_err_t displayWriteByte(uint8_t value, bool data);
     esp_err_t displayWriteLine(uint8_t row, const char *text);
     void readSystemSettings();
+    void queueNotification(const string &title, const string &message, NotificationEvent event);
+    NotificationPayload notificationPayload(const string &title, const string &message) const;
+    static bool deliverNotification(const NotificationPayload &payload, string &result);
+    json testNotification(const json &data);
     void readSettings();
     void saveMashSchedules();
     void setMashSchedule(const json &jSchedule);
@@ -146,6 +171,7 @@ private:
     static esp_err_t otherGetHandler(httpd_req_t *req);
     static esp_err_t apiPostHandler(httpd_req_t *req);
     static esp_err_t apiOptionsHandler(httpd_req_t *req);
+    static esp_err_t notificationTestOptionsHandler(httpd_req_t *req);
 
     // small helpers
     static string to_iso_8601(std::chrono::time_point<std::chrono::system_clock> t);
@@ -196,7 +222,18 @@ private:
     float probeDifferentialLimitC = 3.5f;
     float batchVolumeLitres = 40.0f;
     string timezone = "AEST-10";
+    string notifyProvider = "ntfy";
+    string ntfyServer = "https://ntfy.sh";
     string ntfyTopic;
+    string ntfyToken;
+    string telegramBotToken;
+    string telegramChatId;
+    bool notifyStrikeReady = true;
+    bool notifyHopAlert = true;
+    bool notifyStepComplete = true;
+    bool notifyBrewComplete = true;
+    bool notifySafetyTrip = true;
+    mutable std::mutex notificationConfigMutex;
 
     // execution
     bool run = false;

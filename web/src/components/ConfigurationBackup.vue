@@ -32,12 +32,41 @@ interface ILegacyPidSettings {
 	boostModeUntil: number;
 }
 
+type IBackupSystemSettings = Omit<
+	ISystemSettings,
+	| "notifyProvider"
+	| "ntfyServer"
+	| "ntfyToken"
+	| "telegramBotToken"
+	| "telegramChatId"
+	| "notifyStrikeReady"
+	| "notifyHopAlert"
+	| "notifyStepComplete"
+	| "notifyBrewComplete"
+	| "notifySafetyTrip"
+> &
+	Partial<
+		Pick<
+			ISystemSettings,
+			| "notifyProvider"
+			| "ntfyServer"
+			| "ntfyToken"
+			| "telegramBotToken"
+			| "telegramChatId"
+			| "notifyStrikeReady"
+			| "notifyHopAlert"
+			| "notifyStepComplete"
+			| "notifyBrewComplete"
+			| "notifySafetyTrip"
+		>
+	>;
+
 interface IConfigurationBackup {
 	application: "ESP Brew Engine";
-	schemaVersion: 1 | 2;
+	schemaVersion: 1 | 2 | 3;
 	createdAt: string;
 	configuration: {
-		systemSettings: ISystemSettings;
+		systemSettings: IBackupSystemSettings;
 		wifiSettings: IWifiSettings;
 		pidSettings: IPidSettings | ILegacyPidSettings;
 		heaters: Array<IHeater>;
@@ -97,6 +126,21 @@ const isPidProfile = (value: unknown) =>
 	isNumber(value.kp) &&
 	isNumber(value.ki) &&
 	isNumber(value.kd);
+const isNotificationSettings = (value: Record<string, unknown>) =>
+	(value.notifyProvider === "none" ||
+		value.notifyProvider === "ntfy" ||
+		value.notifyProvider === "telegram" ||
+		value.notifyProvider === "both") &&
+	isString(value.ntfyServer) &&
+	isString(value.ntfyTopic) &&
+	isString(value.ntfyToken) &&
+	isString(value.telegramBotToken) &&
+	isString(value.telegramChatId) &&
+	isBoolean(value.notifyStrikeReady) &&
+	isBoolean(value.notifyHopAlert) &&
+	isBoolean(value.notifyStepComplete) &&
+	isBoolean(value.notifyBrewComplete) &&
+	isBoolean(value.notifySafetyTrip);
 
 const isBoilAddition = (value: unknown): value is IBoilAddition =>
 	isRecord(value) &&
@@ -157,7 +201,7 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 	if (
 		!isRecord(value) ||
 		value.application !== "ESP Brew Engine" ||
-		(value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
+		(value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3) ||
 		!isString(value.createdAt)
 	) {
 		return false;
@@ -207,6 +251,22 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 		isOptionalNumber(systemSettings, "batchVolumeLitres") &&
 		(systemSettings.timezone === undefined || isString(systemSettings.timezone)) &&
 		(systemSettings.ntfyTopic === undefined || isString(systemSettings.ntfyTopic)) &&
+		(value.schemaVersion === 3
+			? isNotificationSettings(systemSettings)
+			: (systemSettings.notifyProvider === undefined ||
+					(systemSettings.notifyProvider === "none" ||
+						systemSettings.notifyProvider === "ntfy" ||
+						systemSettings.notifyProvider === "telegram" ||
+						systemSettings.notifyProvider === "both")) &&
+				(systemSettings.ntfyServer === undefined || isString(systemSettings.ntfyServer)) &&
+				(systemSettings.ntfyToken === undefined || isString(systemSettings.ntfyToken)) &&
+				(systemSettings.telegramBotToken === undefined || isString(systemSettings.telegramBotToken)) &&
+				(systemSettings.telegramChatId === undefined || isString(systemSettings.telegramChatId)) &&
+				(systemSettings.notifyStrikeReady === undefined || isBoolean(systemSettings.notifyStrikeReady)) &&
+				(systemSettings.notifyHopAlert === undefined || isBoolean(systemSettings.notifyHopAlert)) &&
+				(systemSettings.notifyStepComplete === undefined || isBoolean(systemSettings.notifyStepComplete)) &&
+				(systemSettings.notifyBrewComplete === undefined || isBoolean(systemSettings.notifyBrewComplete)) &&
+				(systemSettings.notifySafetyTrip === undefined || isBoolean(systemSettings.notifySafetyTrip))) &&
 		isNumber(systemSettings.buzzerPin) &&
 		isNumber(systemSettings.buzzerTime) &&
 		isBoolean(systemSettings.invertOutputs) &&
@@ -284,7 +344,7 @@ const createBackup = async () => {
 
 		const backup: IConfigurationBackup = {
 			application: "ESP Brew Engine",
-			schemaVersion: 2,
+			schemaVersion: 3,
 			createdAt: new Date().toISOString(),
 			configuration: {
 				systemSettings,
@@ -369,6 +429,17 @@ const restoreBackup = async () => {
 		currentSection = t("configurationBackup.system_settings");
 		await request("SaveSystemSettings", {
 			...config.systemSettings,
+			notifyProvider: config.systemSettings.notifyProvider ?? "ntfy",
+			ntfyServer: config.systemSettings.ntfyServer ?? "https://ntfy.sh",
+			ntfyTopic: config.systemSettings.ntfyTopic ?? "",
+			ntfyToken: config.systemSettings.ntfyToken ?? "",
+			telegramBotToken: config.systemSettings.telegramBotToken ?? "",
+			telegramChatId: config.systemSettings.telegramChatId ?? "",
+			notifyStrikeReady: config.systemSettings.notifyStrikeReady ?? true,
+			notifyHopAlert: config.systemSettings.notifyHopAlert ?? true,
+			notifyStepComplete: config.systemSettings.notifyStepComplete ?? true,
+			notifyBrewComplete: config.systemSettings.notifyBrewComplete ?? true,
+			notifySafetyTrip: config.systemSettings.notifySafetyTrip ?? true,
 			advanceStepButtonPin: config.systemSettings.advanceStepButtonPin ?? 27,
 			rampThresholdC: config.systemSettings.rampThresholdC ?? 3,
 			boilTriggerC: config.systemSettings.boilTriggerC ?? 98.5,

@@ -11,7 +11,8 @@ It is open source and build in c++ using esp-idf RTOS.
 
 - Adds independent saved Mash / Step Hold and Boil / High-Temp PID profiles, profile-specific auto-tune, and a CONTROL-page Auto PID / Manual Boil Power selector.
 - Adds scheduled and Ready At starts, dough-in confirmation holds, interval-pump heating interlocks, probe-differential protection, and the refreshed 20×4 LCD status display.
-- Extends configuration backup to schema v2 with named PID profiles while retaining support for v1 backups.
+- Adds configurable ntfy.sh and Telegram push notifications, per-event alert triggers, and a live test-notification endpoint.
+- Extends configuration backup to schema v3 with named PID profiles and notification settings while retaining support for earlier backups.
 - Includes the v1.7.0 dual-element staging and safety interlocks, configurable GPIO 27 controls, timed boil additions, and Brewfather JSON / BeerXML recipe import.
 
 ## Features
@@ -136,7 +137,8 @@ Added four configurable, debounced, active-low button inputs:
 - The page shows live SSR 1/SSR 2 duty and power plus combined live wattage. During boil, automatic mode uses the Boil PID; Manual Boil Power (%) can be enabled to set SSR 1 power directly. SSR 2 is off by default and can be enabled for extra vigor.
 - A latched safety trip displays its cause. Acknowledge is available only after all selected control probes are healthy; an active schedule stays paused and must be resumed manually.
 - Choose Start Now, Start At, or Ready At. Ready At estimates the heat-up lead time from the configured batch volume and the 4,400 W elements; NTP and the configured local POSIX timezone are used for scheduling.
-- When a step requests dough-in confirmation, the controller holds target temperature without starting the timer, chirps, and can send a notification to the configured ntfy.sh topic. Confirm on this page or with GPIO 27.
+- When a step requests dough-in confirmation, the controller holds target temperature without starting the timer, chirps, and can send a push notification. Confirm on this page or with GPIO 27.
+- Push Notifications supports ntfy.sh, Telegram, or both, with optional ntfy bearer authentication and per-event alert switches. Use Send Test Notification to verify saved or currently edited settings. Provider credentials are stored in NVS and included in configuration backups; protect exported backup files.
 - The page indicates when a probe-spread or interval-pump-rest interlock is withholding heat.
 
 ## Dual-element heating and safety
