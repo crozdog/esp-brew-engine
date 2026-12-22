@@ -44,6 +44,10 @@ type IBackupSystemSettings = Omit<
 	| "notifyStepComplete"
 	| "notifyBrewComplete"
 	| "notifySafetyTrip"
+	| "brewfatherUserId"
+	| "brewfatherApiKey"
+	| "levelSensorPin"
+	| "levelSensorActiveLow"
 > &
 	Partial<
 		Pick<
@@ -58,12 +62,16 @@ type IBackupSystemSettings = Omit<
 			| "notifyStepComplete"
 			| "notifyBrewComplete"
 			| "notifySafetyTrip"
+			| "brewfatherUserId"
+			| "brewfatherApiKey"
+			| "levelSensorPin"
+			| "levelSensorActiveLow"
 		>
 	>;
 
 interface IConfigurationBackup {
 	application: "ESP Brew Engine";
-	schemaVersion: 1 | 2 | 3;
+	schemaVersion: 1 | 2 | 3 | 4;
 	createdAt: string;
 	configuration: {
 		systemSettings: IBackupSystemSettings;
@@ -201,7 +209,7 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 	if (
 		!isRecord(value) ||
 		value.application !== "ESP Brew Engine" ||
-		(value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3) ||
+		(value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4) ||
 		!isString(value.createdAt)
 	) {
 		return false;
@@ -250,8 +258,17 @@ const isBackup = (value: unknown): value is IConfigurationBackup => {
 		isOptionalNumber(systemSettings, "probeDifferentialLimitC") &&
 		isOptionalNumber(systemSettings, "batchVolumeLitres") &&
 		(systemSettings.timezone === undefined || isString(systemSettings.timezone)) &&
+		(value.schemaVersion === 4
+			? isString(systemSettings.brewfatherUserId) &&
+				isString(systemSettings.brewfatherApiKey) &&
+				isNumber(systemSettings.levelSensorPin) &&
+				isBoolean(systemSettings.levelSensorActiveLow)
+			: (systemSettings.brewfatherUserId === undefined || isString(systemSettings.brewfatherUserId)) &&
+				(systemSettings.brewfatherApiKey === undefined || isString(systemSettings.brewfatherApiKey)) &&
+				(systemSettings.levelSensorPin === undefined || isNumber(systemSettings.levelSensorPin)) &&
+				(systemSettings.levelSensorActiveLow === undefined || isBoolean(systemSettings.levelSensorActiveLow))) &&
 		(systemSettings.ntfyTopic === undefined || isString(systemSettings.ntfyTopic)) &&
-		(value.schemaVersion === 3
+		(value.schemaVersion === 3 || value.schemaVersion === 4
 			? isNotificationSettings(systemSettings)
 			: (systemSettings.notifyProvider === undefined ||
 					(systemSettings.notifyProvider === "none" ||
@@ -344,7 +361,7 @@ const createBackup = async () => {
 
 		const backup: IConfigurationBackup = {
 			application: "ESP Brew Engine",
-			schemaVersion: 3,
+			schemaVersion: 4,
 			createdAt: new Date().toISOString(),
 			configuration: {
 				systemSettings,
@@ -429,6 +446,10 @@ const restoreBackup = async () => {
 		currentSection = t("configurationBackup.system_settings");
 		await request("SaveSystemSettings", {
 			...config.systemSettings,
+			brewfatherUserId: config.systemSettings.brewfatherUserId ?? "",
+			brewfatherApiKey: config.systemSettings.brewfatherApiKey ?? "",
+			levelSensorPin: config.systemSettings.levelSensorPin ?? 0,
+			levelSensorActiveLow: config.systemSettings.levelSensorActiveLow ?? true,
 			notifyProvider: config.systemSettings.notifyProvider ?? "ntfy",
 			ntfyServer: config.systemSettings.ntfyServer ?? "https://ntfy.sh",
 			ntfyTopic: config.systemSettings.ntfyTopic ?? "",

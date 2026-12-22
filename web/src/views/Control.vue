@@ -49,6 +49,9 @@ const canAdvanceStep = ref(false);
 const pumpOn = ref(false);
 const pumpRestInterlock = ref(false);
 const probeDifferentialInterlock = ref(false);
+const levelSensorEnabled = ref(false);
+const levelSensorDebounced = ref(false);
+const levelSensorLiquidPresent = ref(true);
 const doughInPending = ref(false);
 const delayedStartArmed = ref(false);
 const scheduledStartAt = ref<number | null>(null);
@@ -113,6 +116,9 @@ const stirMax = ref<number>(6);
 
 const focussedField = ref<string>("");
 const scheduleIsActive = computed(() => status.value === "Running" || status.value === "PAUSED");
+const levelSensorReady = computed(
+  () => !levelSensorEnabled.value || (levelSensorDebounced.value && levelSensorLiquidPresent.value),
+);
 const stirToggleDisabled = computed(() => !pumpConfigured.value);
 const stirIsRunning = computed(() => pumpOn.value);
 const boilControlDisabled = computed(() => !boilMode.value || status.value !== "Running" || safetyTrip.value);
@@ -464,6 +470,9 @@ const getData = async () => {
   pumpOn.value = apiResult.data.pumpOn === true;
   pumpRestInterlock.value = apiResult.data.pumpRestInterlock === true;
   probeDifferentialInterlock.value = apiResult.data.probeDifferentialInterlock === true;
+  levelSensorEnabled.value = apiResult.data.levelSensorEnabled === true;
+  levelSensorDebounced.value = apiResult.data.levelSensorDebounced === true;
+  levelSensorLiquidPresent.value = apiResult.data.levelSensorLiquidPresent === true;
   doughInPending.value = apiResult.data.doughInPending === true;
   delayedStartArmed.value = apiResult.data.delayedStartArmed === true;
   scheduledStartAt.value = delayedStartArmed.value && apiResult.data.scheduledStartAt ? apiResult.data.scheduledStartAt : null;
@@ -771,7 +780,7 @@ const toggleBoilSecondElement = async () => {
 };
 
 const acknowledgeSafetyTrip = async () => {
-  if (webConn == null || !safetyTrip.value || !controlProbesHealthy.value || safetyAcknowledgePending.value || !window.confirm(t("control.confirm_safety_acknowledge"))) {
+  if (webConn == null || !safetyTrip.value || !controlProbesHealthy.value || !levelSensorReady.value || safetyAcknowledgePending.value || !window.confirm(t("control.confirm_safety_acknowledge"))) {
     return;
   }
   actionError.value = "";
@@ -990,7 +999,7 @@ const labelTargetTemp = computed(() => {
         <v-btn
           color="error"
           variant="flat"
-          :disabled="!controlProbesHealthy || safetyAcknowledgePending"
+          :disabled="!controlProbesHealthy || !levelSensorReady || safetyAcknowledgePending"
           :loading="safetyAcknowledgePending"
           @click="acknowledgeSafetyTrip">
           {{ $t("control.acknowledge_safety_trip") }}
@@ -1020,6 +1029,13 @@ const labelTargetTemp = computed(() => {
     </v-alert>
     <v-alert v-if="pumpRestInterlock" type="info" variant="tonal" class="mb-4">
       {{ $t("control.pump_rest_hold") }}
+    </v-alert>
+    <v-alert
+      v-if="levelSensorEnabled"
+      :type="levelSensorReady ? 'success' : 'error'"
+      variant="tonal"
+      class="mb-4">
+      {{ levelSensorReady ? $t("control.level_sensor_wet") : $t("control.level_sensor_dry") }}
     </v-alert>
     <v-alert v-if="delayedStartArmed && scheduledStartAt" type="info" variant="tonal" class="mb-4">
       {{ $t("control.schedule_armed", [new Date(scheduledStartAt * 1000).toLocaleString()]) }}

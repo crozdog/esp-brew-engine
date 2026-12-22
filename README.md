@@ -7,12 +7,14 @@ ESP Brew Engine is a brew controller for ESP32, it can be used to control maish 
 
 It is open source and build in c++ using esp-idf RTOS.
 
-## Release v1.7.1
+## Release v1.7.2
 
 - Adds independent saved Mash / Step Hold and Boil / High-Temp PID profiles, profile-specific auto-tune, and a CONTROL-page Auto PID / Manual Boil Power selector.
 - Adds scheduled and Ready At starts, dough-in confirmation holds, interval-pump heating interlocks, probe-differential protection, and the refreshed 20×4 LCD status display.
 - Adds configurable ntfy.sh and Telegram push notifications, per-event alert triggers, and a live test-notification endpoint.
-- Extends configuration backup to schema v3 with named PID profiles and notification settings while retaining support for earlier backups.
+- Adds direct Brewfather REST API v2 batch pull using stored Basic Auth credentials and streaming HTTPS proxy endpoints.
+- Adds a strict five-second panic task watchdog for heater/PID control and an optional, debounced liquid-level safety trip.
+- Extends configuration backup to schema v4 with PID profiles, notification settings, Brewfather credentials, and level-sensor configuration while retaining support for earlier backups.
 - Includes the v1.7.0 dual-element staging and safety interlocks, configurable GPIO 27 controls, timed boil additions, and Brewfather JSON / BeerXML recipe import.
 
 ## Features
@@ -32,6 +34,7 @@ It is open source and build in c++ using esp-idf RTOS.
 - Speech Notificaitons via webinterface.
 - Import BeerXML.
 - Import Brewfather JSON recipes.
+- Fetch Planning and Brewing batches directly from Brewfather REST API v2 and import batch recipes.
 - Dark/Light Theme.
 - Separate saved Mash / Step Hold and Boil / High-Temp PID profiles, with profile-specific auto-tune (65°C Tyreus–Luyben for mash and 96°C Pessen Integral for boil).
 - Max Power Boil steps use the Boil PID unless Manual Boil Power (%) is enabled; boil soft-start and steady-power caps remain in force.
@@ -148,9 +151,11 @@ Added four configurable, debounced, active-low button inputs:
 - While heating toward a target more than 3°C away, both elements run at full power. Within the ramp threshold, GPIO 33 is disabled and GPIO 32 is regulated by PID.
 - Entering a boil step or reaching 98.5°C disables GPIO 33 and caps GPIO 32 at 65% for the five-minute soft-start. Afterward, automatic mode uses the Boil PID, capped by the configured steady-power limit; CONTROL can switch to Manual Boil Power (%) to set that limit directly. The optional SSR 2 boil control enables GPIO 33 at full duty.
 - A selected DS18B20 probe returning an error, −127°C, 85°C, or a value outside the configured −5°C to 115°C range for more than three seconds while heating trips the safety interlock.
+- An optional liquid-present sensor can be configured in System Settings or Kconfig. GPIO 0 disables it; Active Low / Active High selects which input level means liquid is present. Changes to its GPIO or polarity take effect after reboot. The input is debounced for 300 ms, uses the matching internal pull-up/down, and on a dry signal latches `Low Liquid / Level Sensor Trip`, shuts down both heaters, and requires liquid restoration plus manual acknowledgement. Conflicting GPIO assignments are disabled during startup.
 - Dry-run protection monitors temperature while an SSR is commanded above 50% duty. It trips on a rise above 15°C/min with two active elements, above 8°C/min with one, or a rise below 0.2°C over three minutes while under 95°C.
 - A safety trip immediately disables all heater outputs, pauses an active schedule, persists across reboot, and sounds a repeating GPIO 18 alarm. Acknowledge clears the latch but never resumes heating automatically.
 - All staging and safety thresholds can be changed in System Settings and are included in configuration backup and restore.
+- The heater/PID task is subscribed to a five-second Task Watchdog Timer configured to panic on timeout. Heater and pump outputs are driven OFF before Wi-Fi startup, using the configured relay polarity.
 
 ## Boil additions and recipe import
 
@@ -158,6 +163,7 @@ Added four configurable, debounced, active-low button inputs:
 - The Control page shows the current boil countdown and an addition checklist. Due additions stay visible and sound a three-chirp GPIO 18 alert every 10 seconds until acknowledged.
 - A short press of Button 4 (GPIO 27) acknowledges an active addition alert. Otherwise, holding it for 1.5 seconds skips to the next schedule step; an alert encountered during the press prevents a skip.
 - The recipe importer accepts BeerXML (`.xml`) and Brewfather JSON (`.json`) files in the browser, then allows mash/boil steps and additions to be reviewed and edited before upload.
+- The Import page can retrieve Planning and Brewing batches from Brewfather API v2. The ESP32 proxies HTTPS responses as streams from `api.brewfather.app`, avoiding full batch-response buffering in firmware. Configure a User ID and API Key with the `batches.read` scope in System Settings.
 - Imports create separate Mash and Boil schedules, preserving the existing schedule workflow. Addition names, remaining-boil times, and alert state are included in configuration backups; older backups without additions remain supported.
 
 ## Per-step pump, heating and timer profiles
@@ -167,7 +173,7 @@ Added four configurable, debounced, active-low button inputs:
 - GPIO 13 and the CONTROL page can manually toggle the pump relay. The manual override takes priority over the step mode until a new schedule starts.
 - Step profiles include Auto Dual-Ramp → Single-Hold, Gentle Step-Mash Ramp, and Max Power Boil. Timer mode can start immediately or wait for target temperature; Strike/Mash-In steps can wait for explicit dough-in confirmation.
 - The Settings / PID page offers idle-only relay-feedback auto-tuning with healthy control probes. It runs SSR 1 only, preserves safety interlocks, uses Tyreus–Luyben at 65°C for Mash and Pessen Integral at 96°C for Boil, and applies gains only to the selected profile. Tuned gains account for the configured Celsius/Fahrenheit controller units.
-- Pump, profile, timer, dough-in, probe-spread, batch-volume, timezone, and ntfy settings are included in the configuration backup and restore workflow.
+- Pump, profile, timer, dough-in, probe-spread, batch-volume, timezone, notification, Brewfather, and level-sensor settings are included in configuration backup schema v4. Schema v1–v3 backups remain restorable. Backup files contain credentials and should be stored securely.
 
 ## Planned Features (possible)
 - Resume maish from custom timepoint.

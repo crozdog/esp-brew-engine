@@ -12,7 +12,7 @@
   "configurationBackup": {
     "title": "Configuratie back-up en herstel",
     "description": "Exporteer of herstel opgeslagen schema's (inclusief getimede kooktoevoegingen), PID-, verwarming-, temperatuursensor-, wifi-, systeem- en browserinstellingen. Sensorinstellingen worden gekoppeld op basis van hardware-ID.",
-    "credentials_warning": "Back-upbestanden bevatten wifi-inloggegevens en MQTT-verbindingsgegevens. Bewaar ze veilig.",
+    "credentials_warning": "Back-upbestanden bevatten wifi-, MQTT-, meldings- en Brewfather API-inloggegevens. Bewaar ze veilig.",
     "download": "Back-up downloaden",
     "choose_file": "Back-upbestand kiezen",
     "restore": "Configuratie herstellen",
@@ -70,6 +70,8 @@
     "probe_differential": "Temperatuurverschil tussen sondes",
     "probe_differential_hold": "Het verschil tussen sondes is te groot; verwarming is gepauzeerd totdat de metingen gelijk zijn.",
     "pump_rest_hold": "De rustfase van de intervalpomp is actief; verwarming is vergrendeld om oververhitting te voorkomen.",
+    "level_sensor_dry": "De niveausensor bevestigt geen vloeistof. Verwarming is geblokkeerd; herstel het vloeistofniveau en bevestig de veiligheidsstop.",
+    "level_sensor_wet": "Niveausensor: vloeistof aanwezig.",
     "heating_elements": "Verwarmingselementen",
     "element_status": "Status",
     "element_on": "AAN",
@@ -210,7 +212,12 @@
     "invalid_xml": "Het geselecteerde BeerXML-bestand kon niet worden verwerkt.",
     "import_first": "Importeer eerst bier!",
     "no_file_choosen": "Geen bestand gekozen",
-    "file_read_failed": "Het geselecteerde receptbestand kon niet worden gelezen."
+    "file_read_failed": "Het geselecteerde receptbestand kon niet worden gelezen.",
+    "fetch_brewfather": "Ophalen uit Brewfather",
+    "brewfather_fetch_failed": "Brewfather-batches konden niet worden opgehaald.",
+    "brewfather_invalid_response": "Brewfather heeft een ongeldige batchlijst teruggestuurd.",
+    "brewfather_invalid_batch": "De geselecteerde Brewfather-batch heeft geen geldige ID.",
+    "brewfather_no_batches": "Geen geplande of actieve batches gevonden."
   },
   "notificationEditor": {
     "name": "Naam",
@@ -263,6 +270,14 @@
   },
   "systemSettings": {
     "brew_timing": "Brouwtiming en sondebewaking",
+    "brewfather_title": "Brewfather API",
+    "brewfather_user_id": "Brewfather gebruikers-ID",
+    "brewfather_api_key": "Brewfather API-sleutel",
+    "level_sensor_pin": "Vloeistofniveausensor GPIO (0 uitschakelen)",
+    "level_sensor_polarity": "Signaalpolariteit vloeistof aanwezig",
+    "level_active_low": "Actief laag (LOW = vloeistof aanwezig)",
+    "level_active_high": "Actief hoog (HIGH = vloeistof aanwezig)",
+    "level_sensor_restart_notice": "Wijzigingen aan de GPIO of polariteit van de niveausensor worden van kracht nadat de controller opnieuw is gestart.",
     "push_notifications": "Pushmeldingen",
     "notify_provider": "Meldingsprovider",
     "notify_provider_none": "Geen / Uitgeschakeld",

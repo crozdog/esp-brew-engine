@@ -5,6 +5,8 @@
  */
 #include "esp_log.h"
 #include "driver/gpio.h"
+#include "esp_idf_version.h"
+#include "esp_task_wdt.h"
 
 #include "hal/efuse_hal.h"
 
@@ -45,6 +47,65 @@ SettingsManager *settingsManager;
 
 static const char *TAG = "Main";
 
+static void initializeDefaultSafeOutputs()
+{
+    uint8_t offLevel = 0;
+#if defined(CONFIG_InvertOutputs)
+    offLevel = 1;
+#endif
+    const gpio_num_t outputPins[] = {
+        (gpio_num_t)CONFIG_HEAT1,
+        (gpio_num_t)CONFIG_HEAT2,
+        (gpio_num_t)CONFIG_STIR,
+    };
+    for (gpio_num_t pin : outputPins)
+    {
+        if (pin <= GPIO_NUM_0 || !GPIO_IS_VALID_GPIO(pin))
+        {
+            continue;
+        }
+        gpio_reset_pin(pin);
+        gpio_set_level(pin, offLevel);
+        gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+    }
+}
+
+static void configureControlTaskWatchdog()
+{
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+    esp_task_wdt_config_t config = {};
+    config.timeout_ms = 5000;
+    config.idle_core_mask = 0;
+#if defined(CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0)
+    config.idle_core_mask |= 1U << 0;
+#endif
+#if defined(CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1)
+    config.idle_core_mask |= 1U << 1;
+#endif
+    config.trigger_panic = true;
+    esp_err_t error = esp_task_wdt_reconfigure(&config);
+    if (error == ESP_ERR_INVALID_STATE)
+    {
+        error = esp_task_wdt_init(&config);
+    }
+#else
+    esp_err_t error = esp_task_wdt_init(5, true);
+    if (error == ESP_ERR_INVALID_STATE)
+    {
+        error = esp_task_wdt_deinit();
+        if (error == ESP_OK)
+        {
+            error = esp_task_wdt_init(5, true);
+        }
+    }
+#endif
+    if (error != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Could not configure 5-second panic task watchdog: %s", esp_err_to_name(error));
+        abort();
+    }
+}
+
 /* Inside .cpp file, app_main function must be declared with C linkage */
 extern "C" void app_main(void)
 {
@@ -52,6 +113,9 @@ extern "C" void app_main(void)
 
     try
     {
+        initializeDefaultSafeOutputs();
+        configureControlTaskWatchdog();
+
         // We get the mac address from the efuse, this is our unique idenfitier
         uint8_t macArray[6];
         char macChars[18] = {0};
@@ -67,26 +131,27 @@ extern "C" void app_main(void)
         setenv("TZ", timezone.c_str(), 1);
         tzset();
 
+        brewEngine = new BrewEngine(settingsManager);
+        brewEngine->PrepareSafeOutputs();
+
         // WifiConnect is a helper that connects to wifi or starts a wifi ap
         wifiConnector = new WiFiConnect(settingsManager);
-        wifiConnector->Connect();
+        brewEngine->Hostname = wifiConnector->Hostname;
+        wifiConnector->GotIpCallback = [](string ipAddress)
+        {
+            brewEngine->setLocalIpAddress(ipAddress);
+            return ipAddress;
+        };
 
         // We use the webinterface of our app to save the wifi settings, so we need to pipe the get/save functions through
         auto fpGetSettingsJson = std::bind(&WiFiConnect::GetSettingsJson, wifiConnector);
         auto fpSaveSettingsJson = std::bind(&WiFiConnect::SaveSettingsJson, wifiConnector, std::placeholders::_1);
         auto fpScanJson = std::bind(&WiFiConnect::Scan, wifiConnector);
 
-        // BrewEngine is the main component to regulate all brewing stuff
-        brewEngine = new BrewEngine(settingsManager);
-        brewEngine->Hostname = wifiConnector->Hostname;
         brewEngine->GetWifiSettingsJson = fpGetSettingsJson;
         brewEngine->SaveWifiSettingsJson = fpSaveSettingsJson;
         brewEngine->ScanWifiJson = fpScanJson;
-        wifiConnector->GotIpCallback = [](string ipAddress)
-        {
-            brewEngine->setLocalIpAddress(ipAddress);
-            return ipAddress;
-        };
+        wifiConnector->Connect();
         brewEngine->Init();
 
         ESP_LOGI(TAG, "BrewEngine booted");

@@ -12,7 +12,7 @@
   "configurationBackup": {
     "title": "Configuration Backup and Restore",
     "description": "Export or restore saved schedules (including timed boil additions), PID, heater, temperature sensor, Wi-Fi, system, and browser preferences. Sensor settings are matched by hardware ID.",
-    "credentials_warning": "Backup files include Wi-Fi credentials and MQTT connection details. Store them securely.",
+    "credentials_warning": "Backup files include Wi-Fi, MQTT, notification, and Brewfather API credentials. Store them securely.",
     "download": "Download Backup",
     "choose_file": "Choose Backup File",
     "restore": "Restore Configuration",
@@ -69,6 +69,8 @@
     "dough_in_prompt": "Strike water ready — confirm Dough-In to start mash timer",
     "probe_differential_hold": "Probe spread is too high; heating is paused until the probes equalize.",
     "pump_rest_hold": "Interval pump rest is active; heating is interlocked to protect the dead space.",
+    "level_sensor_dry": "Level sensor has not confirmed liquid. Heating is inhibited; restore liquid and acknowledge the safety trip.",
+    "level_sensor_wet": "Liquid level sensor: liquid present.",
     "pump_override": "Manual Pump Override",
     "pid_autotune": "PID Auto-Tune",
     "probe_differential": "Probe differential guard",
@@ -212,7 +214,12 @@
     "invalid_xml": "The selected BeerXML file could not be parsed.",
     "import_first": "Please import beer first!",
     "no_file_choosen": "No file choosen",
-    "file_read_failed": "Could not read the selected recipe file."
+    "file_read_failed": "Could not read the selected recipe file.",
+    "fetch_brewfather": "Fetch from Brewfather",
+    "brewfather_fetch_failed": "Could not fetch Brewfather batches.",
+    "brewfather_invalid_response": "Brewfather returned an invalid batch list.",
+    "brewfather_invalid_batch": "The selected Brewfather batch has no valid ID.",
+    "brewfather_no_batches": "No Planning or Brewing batches were found."
   },
   "notificationEditor": {
     "name": "Name",
@@ -265,6 +272,14 @@
   },
   "systemSettings": {
     "brew_timing": "Brew Timing and Probe Guard",
+    "brewfather_title": "Brewfather API",
+    "brewfather_user_id": "Brewfather User ID",
+    "brewfather_api_key": "Brewfather API Key",
+    "level_sensor_pin": "Liquid Level Sensor GPIO (0 disables)",
+    "level_sensor_polarity": "Liquid-present signal polarity",
+    "level_active_low": "Active Low (LOW = liquid present)",
+    "level_active_high": "Active High (HIGH = liquid present)",
+    "level_sensor_restart_notice": "Changes to the level sensor GPIO or polarity take effect after the controller restarts.",
     "push_notifications": "Push Notifications",
     "notify_provider": "Notification Provider",
     "notify_provider_none": "None / Disabled",

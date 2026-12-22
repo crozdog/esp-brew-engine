@@ -33,6 +33,10 @@ export interface ISystemSettings {
   probeDifferentialLimitC: number;
   batchVolumeLitres: number;
   timezone: string;
+  brewfatherUserId: string;
+  brewfatherApiKey: string;
+  levelSensorPin: number;
+  levelSensorActiveLow: boolean;
   notifyProvider: "none" | "ntfy" | "telegram" | "both";
   ntfyServer: string;
   ntfyTopic: string;

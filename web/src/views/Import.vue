@@ -13,7 +13,7 @@ import { INotification } from "@/interfaces/INotification";
 import { ITitleValue } from "@/interfaces/ITitleValue";
 import { useAppStore } from "@/store/app";
 import { mdiHelp } from "@mdi/js";
-import { inject, ref } from "vue";
+import { inject, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 const { t } = useI18n({ useScope: "global" });
 
@@ -32,6 +32,10 @@ const showSelection = ref(false);
 const jsonRecipes = ref<Array<Record<string, unknown>>>([]);
 const selectedFileType = ref<"xml" | "json">("xml");
 const uploading = ref(false);
+const brewfatherConfigured = ref(false);
+const brewfatherFetchBusy = ref(false);
+const brewfatherBatchSelection = ref(false);
+const brewfatherBatches = ref<Array<Record<string, unknown>>>([]);
 
 const temporary = ref(true);
 
@@ -437,10 +441,11 @@ const formatIngredientName = (name: string, amount: unknown, unit: unknown) => {
 
 const parseBrewfatherRecipe = (recipe: Record<string, unknown>) => {
   const beer = new ImportedBeer();
-  const mash = isRecord(recipe.mash) ? recipe.mash : {};
-  beer.name = readString(recipe.name, recipe.recipeName) ?? "Imported Recipe";
+  const recipeData = isRecord(recipe.recipe) ? recipe.recipe : recipe;
+  const mash = isRecord(recipeData.mash) ? recipeData.mash : {};
+  beer.name = readString(recipe.name, recipeData.name, recipe.recipeName) ?? "Imported Recipe";
 
-  const mashStepData = asArray(mash.steps ?? recipe.mashSteps);
+  const mashStepData = asArray(mash.steps ?? recipeData.mashSteps);
   mashStepData.forEach((value, index) => {
     if (!isRecord(value)) {
       return;
@@ -471,12 +476,12 @@ const parseBrewfatherRecipe = (recipe: Record<string, unknown>) => {
     });
   });
 
-  const boil = isRecord(recipe.boil) ? recipe.boil : {};
-  const boilTime = Math.max(0, Math.round(readNumber(recipe.boilTime, recipe.boil_time, boil.time) ?? 0));
+  const boil = isRecord(recipeData.boil) ? recipeData.boil : {};
+  const boilTime = Math.max(0, Math.round(readNumber(recipeData.boilTime, recipeData.boil_time, boil.time) ?? 0));
   const boilStep: IMashStep = {
     index: 0,
     name: "Boil",
-    temperature: temperatureForDisplay(readNumber(recipe.boilTemperature, boil.temperature) ?? 100),
+    temperature: temperatureForDisplay(readNumber(recipeData.boilTemperature, boil.temperature) ?? 100),
     stepTime: 0,
     time: boilTime,
     extendStepTimeIfNeeded: true,
@@ -493,18 +498,20 @@ const parseBrewfatherRecipe = (recipe: Record<string, unknown>) => {
 
   const addIngredient = (item: Record<string, unknown>, kind: "hop" | "misc") => {
     const use = readString(item.use)?.toLowerCase();
-    if (use !== "boil") {
+    if (use !== "boil" && use !== "flameout") {
       return;
     }
 
     const name = readString(item.name) ?? (kind === "hop" ? "Hop" : "Adjunct");
-    const time = readNumber(item.time, item.timeRemainingMinutes, item.boilTime);
+    const time = use === "flameout"
+      ? 0
+      : readNumber(item.time, item.timeRemainingMinutes, item.boilTime);
     if (time === undefined || time < 0) {
       return;
     }
 
     const addition: IBoilAddition = {
-      name: formatIngredientName(name, item.amount, item.unit),
+      name: formatIngredientName(name, item.amount, item.unit ?? (kind === "hop" ? "g" : undefined)),
       timeRemainingMinutes: Math.min(boilTime, Math.round(time)),
       alerted: false,
       acknowledged: false,
@@ -512,12 +519,12 @@ const parseBrewfatherRecipe = (recipe: Record<string, unknown>) => {
     boilStep.additions.push(addition);
   };
 
-  asArray(recipe.hops).forEach((value) => {
+  asArray(recipeData.hops).forEach((value) => {
     if (isRecord(value)) {
       addIngredient(value, "hop");
     }
   });
-  asArray(recipe.miscs).forEach((value) => {
+  asArray(recipeData.miscs).forEach((value) => {
     if (isRecord(value)) {
       addIngredient(value, "misc");
     }
@@ -528,6 +535,7 @@ const parseBrewfatherRecipe = (recipe: Record<string, unknown>) => {
 };
 
 const parseFile = () => {
+  brewfatherBatchSelection.value = false;
   if (selectedFileType.value === "json") {
     try {
       const parsed: unknown = JSON.parse(fileData.value);
@@ -586,9 +594,38 @@ const parseFile = () => {
   }
 };
 
-const selectBeer = (args: any) => {
+const selectBeer = async (args: any) => {
   if (selectedFileType.value === "json") {
     showSelection.value = false;
+    if (brewfatherBatchSelection.value) {
+      const batch = brewfatherBatches.value[args.id];
+      const batchId = batch == null ? undefined : readString(batch._id, batch.id);
+      if (webConn?.rootUrl == null || batchId === undefined) {
+        alert.value = t("import.brewfather_invalid_batch");
+        alertType.value = "error";
+        brewfatherBatchSelection.value = false;
+        return;
+      }
+      try {
+        const response = await fetch(
+          `${webConn.rootUrl}api/brewfather/batches/${encodeURIComponent(batchId)}`,
+        );
+        const detail: unknown = await response.json();
+        if (!response.ok || !isRecord(detail)) {
+          const errorMessage = isRecord(detail) && typeof detail.error === "string"
+            ? detail.error
+            : t("import.brewfather_fetch_failed");
+          throw new Error(errorMessage);
+        }
+        parseBrewfatherRecipe(detail);
+      } catch (error) {
+        alert.value = error instanceof Error ? error.message : String(error);
+        alertType.value = "error";
+      } finally {
+        brewfatherBatchSelection.value = false;
+      }
+      return;
+    }
     const recipe = jsonRecipes.value[args.id];
     if (recipe !== undefined) {
       parseBrewfatherRecipe(recipe);
@@ -607,6 +644,70 @@ const selectBeer = (args: any) => {
     parseBeer(beer);
   }
 };
+
+const checkBrewfatherCredentials = async () => {
+  const result = await webConn?.doPostRequest({ command: "GetSystemSettings", data: null });
+  brewfatherConfigured.value =
+    result?.success === true &&
+    typeof result.data?.brewfatherUserId === "string" &&
+    result.data.brewfatherUserId.trim() !== "" &&
+    typeof result.data?.brewfatherApiKey === "string" &&
+    result.data.brewfatherApiKey.trim() !== "";
+};
+
+const fetchBrewfatherBatches = async () => {
+  if (webConn?.rootUrl == null || !brewfatherConfigured.value) {
+    return;
+  }
+  brewfatherFetchBusy.value = true;
+  alert.value = "";
+  try {
+    const batches: Array<Record<string, unknown>> = [];
+    for (const status of ["Planning", "Brewing"]) {
+      const response = await fetch(
+        `${webConn.rootUrl}api/brewfather/batches?status=${status}`,
+      );
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const errorMessage = isRecord(result) && typeof result.error === "string"
+          ? result.error
+          : t("import.brewfather_fetch_failed");
+        throw new Error(errorMessage);
+      }
+      if (!Array.isArray(result)) {
+        throw new Error(t("import.brewfather_invalid_response"));
+      }
+      batches.push(...result.filter(isRecord));
+    }
+    brewfatherBatches.value = batches;
+    if (batches.length === 0) {
+      alert.value = t("import.brewfather_no_batches");
+      alertType.value = "warning";
+      return;
+    }
+    brewfatherBatchSelection.value = true;
+    selectedFileType.value = "json";
+    foundRecipies.value = batches.map((batch, index) => {
+      const recipe = isRecord(batch.recipe) ? batch.recipe : {};
+      const title = readString(batch.name, recipe.name) ?? `Batch ${index + 1}`;
+      const batchNo = readString(batch.batchNo);
+      return { title: batchNo ? `${title} (#${batchNo})` : title, value: index };
+    });
+    showSelection.value = true;
+  } catch (error) {
+    alert.value = error instanceof Error ? error.message : String(error);
+    alertType.value = "error";
+  } finally {
+    brewfatherFetchBusy.value = false;
+  }
+};
+
+onMounted(() => {
+  checkBrewfatherCredentials().catch((error: unknown) => {
+    alert.value = error instanceof Error ? error.message : String(error);
+    alertType.value = "error";
+  });
+});
 
 const fileSelected = () => {
   if (chosenFiles.value == null || chosenFiles.value.length === 0) {
@@ -729,8 +830,20 @@ const temporaryChanged = () => {
     </v-dialog>
 
     <v-form fast-fail @submit.prevent>
-      <v-row>
-        <v-file-input :label='t("import.import_beer")' accept=".xml,.json,application/xml,application/json" :multiple="false" v-model="chosenFiles" @change="fileSelected" />
+      <v-row align="center">
+        <v-col cols="12" md="8">
+          <v-file-input :label='t("import.import_beer")' accept=".xml,.json,application/xml,application/json" :multiple="false" v-model="chosenFiles" @change="fileSelected" />
+        </v-col>
+        <v-col cols="12" md="4">
+          <v-btn
+            color="primary"
+            class="mb-5"
+            :loading="brewfatherFetchBusy"
+            :disabled="!brewfatherConfigured || brewfatherFetchBusy"
+            @click="fetchBrewfatherBatches">
+            {{ t("import.fetch_brewfather") }}
+          </v-btn>
+        </v-col>
       </v-row>
       <v-row>
         <v-col cols="12" sm="6" md="6" lg="3">

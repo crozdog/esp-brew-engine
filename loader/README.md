@@ -7,9 +7,9 @@ This is the loader for the ESP Brew Engine brew controller.
 
 Its a simple webinterface to update the firmware, the reason for this is that most esp32 only have 4MB of flash and that would be to small for a factory and 2 ota partitions.
 
-## Firmware v1.7.1
+## Firmware v1.7.2
 
-The loader can upload the v1.7.1 ESP Brew Engine firmware. This release adds independent Mash and Boil PID profiles with profile-specific auto-tuning, Auto PID / Manual Boil Power control, ntfy.sh and Telegram push notifications with configurable event triggers, interval-pump and probe-differential heating interlocks, scheduled strike-water starts with dough-in confirmation, and the refreshed 20×4 LCD status display. It also includes the v1.7.0 dual-element safety, GPIO controls, timed boil additions, and Brewfather JSON / BeerXML recipe import. Upload the application firmware through the loader's web page as described below.
+The loader can upload the v1.7.2 ESP Brew Engine firmware. This release adds direct Brewfather REST API v2 batch fetching through a TLS-verified streaming HTTPS proxy, a five-second panic watchdog for heater/PID control, and an optional debounced liquid-level sensor interlock. Configuration backups use schema v4 and remain compatible with v1–v3 backups. It also includes independent Mash and Boil PID profiles, profile-specific auto-tuning, notification providers, scheduled starts, pump/probe interlocks, the 20×4 LCD, dual-element safety controls, timed boil additions, and BeerXML / Brewfather recipe import. Upload the application firmware through the loader's web page as described below.
 
 ## Supported Devices
 

@@ -43,6 +43,10 @@ const systemSettings = ref<ISystemSettings>({
   probeDifferentialLimitC: 3.5,
   batchVolumeLitres: 40,
   timezone: "AEST-10",
+  brewfatherUserId: "",
+  brewfatherApiKey: "",
+  levelSensorPin: 0,
+  levelSensorActiveLow: true,
   notifyProvider: "ntfy",
   ntfyServer: "https://ntfy.sh",
   ntfyTopic: "",
@@ -285,6 +289,29 @@ const scaleChanged = () => {
 
       <v-row>
         <v-col cols="12" md="3">
+          <v-text-field
+            v-model.number="systemSettings.levelSensorPin"
+            type="number"
+            min="0"
+            max="33"
+            :label='t("systemSettings.level_sensor_pin")' />
+        </v-col>
+        <v-col cols="12" md="3">
+          <v-select
+            v-model="systemSettings.levelSensorActiveLow"
+            :items="[
+              { title: t('systemSettings.level_active_low'), value: true },
+              { title: t('systemSettings.level_active_high'), value: false },
+            ]"
+            :label='t("systemSettings.level_sensor_polarity")' />
+        </v-col>
+      </v-row>
+      <v-alert type="info" density="compact" variant="tonal" class="mb-4">
+        {{ t("systemSettings.level_sensor_restart_notice") }}
+      </v-alert>
+
+      <v-row>
+        <v-col cols="12" md="3">
           <v-text-field type="number" min="0" max="33" v-model.number="systemSettings.scheduleButtonPin"
             :label='t("systemSettings.schedule_button_pin")'>
             <template v-slot:append>
@@ -484,6 +511,27 @@ const scaleChanged = () => {
             placeholder="AEST-10" />
         </v-col>
       </v-row>
+
+      <v-card variant="outlined" class="mt-6">
+        <v-card-title>{{ t("systemSettings.brewfather_title") }}</v-card-title>
+        <v-card-text>
+          <v-row>
+            <v-col cols="12" md="6">
+              <v-text-field
+                v-model="systemSettings.brewfatherUserId"
+                autocomplete="username"
+                :label='t("systemSettings.brewfather_user_id")' />
+            </v-col>
+            <v-col cols="12" md="6">
+              <v-text-field
+                v-model="systemSettings.brewfatherApiKey"
+                type="password"
+                autocomplete="new-password"
+                :label='t("systemSettings.brewfather_api_key")' />
+            </v-col>
+          </v-row>
+        </v-card-text>
+      </v-card>
 
       <v-card variant="outlined" class="mt-6">
         <v-card-title>{{ t("systemSettings.push_notifications") }}</v-card-title>

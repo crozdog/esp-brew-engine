@@ -1,3 +1,8 @@
+# Version 1.7.2
+- Added direct Brewfather REST API v2 batch listing/import through a TLS-verified streaming proxy.
+- Added a five-second panic watchdog for the heater/PID task and an optional debounced liquid-level safety interlock.
+- Extended configuration backup to schema v4 with PID profiles, notification settings, Brewfather credentials, and level-sensor settings while retaining v1–v3 restore support.
+
 # Version 1.7.1
 - Added independent Mash / Step Hold and Boil / High-Temp PID profiles with side-by-side settings and profile-specific auto-tune.
 - Added the Auto PID / Manual Boil Power selector while retaining boil soft-start and power caps.

@@ -82,6 +82,20 @@ menu "BrewEngine Config"
             STIR Pin
             Set to 0 to disable!
 
+    config LEVEL_SENSOR
+        int "Liquid Level Sensor Pin"
+        range 0 33
+        default 0
+        help
+            Optional liquid-present switch input. Set to 0 to disable.
+
+    config LEVEL_SENSOR_ACTIVE_LOW
+        bool "Level Sensor: LOW means liquid present"
+        default y
+        help
+            Select this for sensors that pull the input low when liquid is present.
+            The input pull-up/down is configured to match this polarity.
+
     config STIR_BUTTON
         int "Stir Toggle Button Pin"
         range 0 33

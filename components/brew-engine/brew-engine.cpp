@@ -12,13 +12,24 @@
 #include <new>
 #include <limits>
 #include "esp_rom_sys.h"
+#include "esp_idf_version.h"
+#include "esp_task_wdt.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "mbedtls/base64.h"
 
 using namespace std;
 using json = nlohmann::json;
 
 static const char *TAG = "BrewEngine";
+
+#ifndef CONFIG_LEVEL_SENSOR
+#define CONFIG_LEVEL_SENSOR 0
+#endif
+
+#ifndef CONFIG_LEVEL_SENSOR_ACTIVE_LOW
+#define CONFIG_LEVEL_SENSOR_ACTIVE_LOW 1
+#endif
 
 namespace
 {
@@ -43,21 +54,80 @@ BrewEngine::BrewEngine(SettingsManager *settingsManager)
 	mainInstance = this;
 }
 
-void BrewEngine::Init()
+void BrewEngine::PrepareSafeOutputs()
 {
-	// read the post important settings first so when van set outputs asap.
 	this->readSystemSettings();
-
 	this->readHeaterSettings();
 
-	// init gpio as soon as possible
-	if (this->invertOutputs)
-	{
-		this->gpioHigh = 0;
-		this->gpioLow = 1;
-	}
-
+	this->gpioHigh = this->invertOutputs ? 0 : 1;
+	this->gpioLow = this->invertOutputs ? 1 : 0;
 	this->initHeaters();
+
+	if (this->stir_PIN > GPIO_NUM_0 && GPIO_IS_VALID_GPIO(this->stir_PIN))
+	{
+		gpio_reset_pin(this->stir_PIN);
+		gpio_set_level(this->stir_PIN, this->gpioLow);
+		gpio_set_direction(this->stir_PIN, GPIO_MODE_OUTPUT);
+	}
+	if (this->levelSensorEnabled)
+	{
+		uint64_t reservedPinMask = 0;
+		auto reservePin = [&reservedPinMask](gpio_num_t pin)
+		{
+			if (pin > GPIO_NUM_0 && GPIO_IS_VALID_GPIO(pin))
+			{
+				reservedPinMask |= 1ULL << pin;
+			}
+		};
+		reservePin(this->stir_PIN);
+		reservePin(this->buzzer_PIN);
+		reservePin(this->oneWire_PIN);
+		reservePin(this->displayScl_PIN);
+		reservePin(this->displaySda_PIN);
+		for (const auto &heater : this->heaters)
+		{
+			reservePin(heater->pinNr);
+		}
+		if (reservedPinMask & (1ULL << this->levelSensor_PIN))
+		{
+			ESP_LOGE(TAG, "Level sensor GPIO%d conflicts with a configured hardware pin; disabling it", this->levelSensor_PIN);
+			this->levelSensor_PIN = GPIO_NUM_0;
+			this->levelSensorEnabled = false;
+		}
+		else
+		{
+			gpio_reset_pin(this->levelSensor_PIN);
+			gpio_config_t config = {};
+			config.pin_bit_mask = 1ULL << this->levelSensor_PIN;
+			config.mode = GPIO_MODE_INPUT;
+			config.pull_up_en = this->levelSensorActiveLow ? GPIO_PULLUP_ENABLE : GPIO_PULLUP_DISABLE;
+			config.pull_down_en = this->levelSensorActiveLow ? GPIO_PULLDOWN_DISABLE : GPIO_PULLDOWN_ENABLE;
+			config.intr_type = GPIO_INTR_DISABLE;
+			const esp_err_t error = gpio_config(&config);
+			if (error != ESP_OK)
+			{
+				ESP_LOGE(TAG, "Could not initialize level sensor GPIO%d: %s", this->levelSensor_PIN, esp_err_to_name(error));
+				this->levelSensorEnabled = false;
+			}
+			else
+			{
+				const bool present = (gpio_get_level(this->levelSensor_PIN) == 0) == this->levelSensorActiveLow;
+				this->levelSensorCandidate = present;
+				this->levelSensorCandidateSince = steady_clock::now();
+				this->levelSensorLiquidPresent = false;
+				this->levelSensorDebounced = false;
+			}
+		}
+	}
+	this->safeOutputsPrepared = true;
+}
+
+void BrewEngine::Init()
+{
+	if (!this->safeOutputsPrepared)
+	{
+		this->PrepareSafeOutputs();
+	}
 
 	if (!this->stir_PIN)
 	{
@@ -67,8 +137,6 @@ void BrewEngine::Init()
 	}
 	else
 	{
-		gpio_reset_pin(this->stir_PIN);
-		gpio_set_direction(this->stir_PIN, GPIO_MODE_OUTPUT);
 		gpio_set_level(this->stir_PIN, this->gpioLow);
 	}
 
@@ -120,8 +188,8 @@ void BrewEngine::initHeaters()
 		ESP_LOGI(TAG, "Heater %s Configured", heater->name.c_str());
 
 		gpio_reset_pin(heater->pinNr);
-		gpio_set_direction(heater->pinNr, GPIO_MODE_OUTPUT);
 		gpio_set_level(heater->pinNr, this->gpioLow);
+		gpio_set_direction(heater->pinNr, GPIO_MODE_OUTPUT);
 	}
 }
 
@@ -307,7 +375,12 @@ void BrewEngine::displayLoop(void *arg)
 			(instance->pumpIsOn ? "ON" : "OFF");
 		snprintf(threeLine, sizeof(threeLine), "H1:%u%%H2:%u%%P:%s",
 			firstDuty, secondDuty, pumpState);
-		if (instance->boilAdditionAlertActive)
+		if (instance->safetyTripLatched &&
+			instance->safetyTripReason == "Low Liquid / Level Sensor Trip")
+		{
+			snprintf(fourLine, sizeof(fourLine), "LOW LIQUID SENSOR");
+		}
+		else if (instance->boilAdditionAlertActive)
 		{
 			string additionName = "ALERT";
 			{
@@ -372,6 +445,7 @@ void BrewEngine::initButtons()
 	reservePin(this->oneWire_PIN);
 	reservePin(this->displayScl_PIN);
 	reservePin(this->displaySda_PIN);
+	reservePin(this->levelSensor_PIN);
 	for (const auto &heater : this->heaters)
 	{
 		reservePin(heater->pinNr);
@@ -578,6 +652,24 @@ void BrewEngine::readSystemSettings()
 	this->advanceStepButton_PIN = (gpio_num_t)this->settingsManager->Read("advanceStepButtonPin", (uint16_t)CONFIG_ADVANCE_STEP_BUTTON);
 	this->buzzer_PIN = (gpio_num_t)this->settingsManager->Read("buzzerPin", (uint16_t)CONFIG_BUZZER);
 	this->buzzerTime = this->settingsManager->Read("buzzerTime", (uint8_t)2);
+	this->levelSensor_PIN = (gpio_num_t)this->settingsManager->Read("levelSensorPin", (uint16_t)CONFIG_LEVEL_SENSOR);
+	bool defaultLevelSensorActiveLow = false;
+#if defined(CONFIG_LEVEL_SENSOR_ACTIVE_LOW)
+	defaultLevelSensorActiveLow = true;
+#endif
+	this->levelSensorActiveLow = this->settingsManager->Read("lvlActiveLow", defaultLevelSensorActiveLow);
+	if (this->levelSensor_PIN != GPIO_NUM_0 &&
+		(!GPIO_IS_VALID_GPIO(this->levelSensor_PIN) || this->levelSensor_PIN > GPIO_NUM_33))
+	{
+		ESP_LOGE(TAG, "Level sensor GPIO%d is invalid; disabling it", this->levelSensor_PIN);
+		this->levelSensor_PIN = GPIO_NUM_0;
+	}
+	this->levelSensorConfiguredPin = (uint8_t)this->levelSensor_PIN;
+	this->levelSensorConfiguredActiveLow = this->levelSensorActiveLow;
+	this->levelSensorEnabled = this->levelSensor_PIN != GPIO_NUM_0;
+	this->levelSensorLiquidPresent = !this->levelSensorEnabled;
+	this->levelSensorDebounced = !this->levelSensorEnabled;
+	this->levelSensorCandidate = false;
 
 	bool configInvertOutputs = false;
 // is there a cleaner way to do this?, config to bool doesn't seem to work properly
@@ -615,6 +707,8 @@ void BrewEngine::readSystemSettings()
 	this->probeDifferentialLimitC = this->settingsManager->Read("probeDiffC10", (uint16_t)35) / 10.0f;
 	this->batchVolumeLitres = this->settingsManager->Read("batchLitres10", (uint16_t)400) / 10.0f;
 	this->timezone = this->settingsManager->Read("timezone", (string)"AEST-10");
+	this->brewfatherUserId = this->settingsManager->Read("bfUserId", (string)"");
+	this->brewfatherApiKey = this->settingsManager->Read("bfApiKey", (string)"");
 	this->notifyProvider = this->settingsManager->Read("nProv", (string)"ntfy");
 	this->ntfyServer = this->settingsManager->Read("nServer", (string)"https://ntfy.sh");
 	this->ntfyTopic = this->settingsManager->Read("ntfyTopic", (string)"");
@@ -763,6 +857,15 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 		return "Probe minimum temperature must be below its maximum.";
 	}
 	string requestedTimezone;
+	string requestedBrewfatherUserId;
+	string requestedBrewfatherApiKey;
+	{
+		std::lock_guard<std::mutex> lock(this->brewfatherConfigMutex);
+		requestedBrewfatherUserId = this->brewfatherUserId;
+		requestedBrewfatherApiKey = this->brewfatherApiKey;
+	}
+	int requestedLevelSensorPin = this->levelSensor_PIN;
+	bool requestedLevelSensorActiveLow = this->levelSensorActiveLow;
 	string requestedNtfyTopic;
 	string requestedNotifyProvider = this->notifyProvider;
 	string requestedNtfyServer = this->ntfyServer;
@@ -782,6 +885,39 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 		if (requestedTimezone.empty() || requestedTimezone.size() > 64 ||
 			requestedTimezone.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-:,.") != string::npos)
 			return "Timezone contains invalid characters.";
+	}
+	if (config.contains("brewfatherUserId"))
+	{
+		if (!config["brewfatherUserId"].is_string())
+			return "Brewfather User ID must be a string.";
+		requestedBrewfatherUserId = config["brewfatherUserId"].get<string>();
+		if (requestedBrewfatherUserId.size() > 128 ||
+			requestedBrewfatherUserId.find_first_of("\r\n:") != string::npos)
+			return "Brewfather User ID is invalid.";
+	}
+	if (config.contains("brewfatherApiKey"))
+	{
+		if (!config["brewfatherApiKey"].is_string())
+			return "Brewfather API key must be a string.";
+		requestedBrewfatherApiKey = config["brewfatherApiKey"].get<string>();
+		if (requestedBrewfatherApiKey.size() > 256 ||
+			requestedBrewfatherApiKey.find_first_of("\r\n") != string::npos)
+			return "Brewfather API key is invalid.";
+	}
+	if (config.contains("levelSensorPin"))
+	{
+		if (!config["levelSensorPin"].is_number_integer())
+			return "Level sensor GPIO must be an integer.";
+		requestedLevelSensorPin = config["levelSensorPin"].get<int>();
+		if (requestedLevelSensorPin < 0 || requestedLevelSensorPin > 33 ||
+			(requestedLevelSensorPin != 0 && !GPIO_IS_VALID_GPIO(requestedLevelSensorPin)))
+			return "Level sensor GPIO must be 0 (disabled) or a valid GPIO from 1 to 33.";
+	}
+	if (config.contains("levelSensorActiveLow"))
+	{
+		if (!config["levelSensorActiveLow"].is_boolean())
+			return "Level sensor polarity must be a boolean.";
+		requestedLevelSensorActiveLow = config["levelSensorActiveLow"].get<bool>();
 	}
 	if (config.contains("ntfyTopic"))
 	{
@@ -915,6 +1051,30 @@ string BrewEngine::saveSystemSettingsJson(const json &config)
 		this->settingsManager->Write("timezone", this->timezone);
 		setenv("TZ", this->timezone.c_str(), 1);
 		tzset();
+	}
+	if (config.contains("brewfatherUserId") || config.contains("brewfatherApiKey"))
+	{
+		std::lock_guard<std::mutex> lock(this->brewfatherConfigMutex);
+		if (config.contains("brewfatherUserId"))
+		{
+			this->brewfatherUserId = requestedBrewfatherUserId;
+			this->settingsManager->Write("bfUserId", this->brewfatherUserId);
+		}
+		if (config.contains("brewfatherApiKey"))
+		{
+			this->brewfatherApiKey = requestedBrewfatherApiKey;
+			this->settingsManager->Write("bfApiKey", this->brewfatherApiKey);
+		}
+	}
+	if (config.contains("levelSensorPin"))
+	{
+		this->levelSensorConfiguredPin = (uint8_t)requestedLevelSensorPin;
+		this->settingsManager->Write("levelSensorPin", (uint16_t)requestedLevelSensorPin);
+	}
+	if (config.contains("levelSensorActiveLow"))
+	{
+		this->levelSensorConfiguredActiveLow = requestedLevelSensorActiveLow;
+		this->settingsManager->Write("lvlActiveLow", this->levelSensorConfiguredActiveLow);
 	}
 	{
 		std::lock_guard<std::mutex> lock(this->notificationConfigMutex);
@@ -1837,6 +1997,17 @@ void BrewEngine::start()
 	if (this->safetyTripLatched)
 	{
 		ESP_LOGW(TAG, "Cannot start while a safety trip is latched");
+		return;
+	}
+	if (!this->controlProbesHealthy() || !this->controlReadFresh())
+	{
+		ESP_LOGW(TAG, "Cannot start without a fresh, healthy control probe");
+		return;
+	}
+	if (this->levelSensorEnabled &&
+		(!this->levelSensorDebounced || !this->levelSensorLiquidPresent))
+	{
+		ESP_LOGW(TAG, "Cannot start while the level sensor is not confirmed wet");
 		return;
 	}
 
@@ -2862,10 +3033,18 @@ void BrewEngine::readLoop(void *arg)
 	BrewEngine *instance = (BrewEngine *)arg;
 
 	int it = 0;
+	auto lastTemperatureRead = steady_clock::now();
 
 	while (instance->run)
 	{
-		vTaskDelay(pdMS_TO_TICKS(1000));
+		vTaskDelay(pdMS_TO_TICKS(50));
+		instance->updateLevelSensor();
+		const auto sampleNow = steady_clock::now();
+		if (duration_cast<milliseconds>(sampleNow - lastTemperatureRead).count() < 1000)
+		{
+			continue;
+		}
+		lastTemperatureRead = sampleNow;
 
 		// When we are changing temp settings we temporarily need to skip our temp loop
 		if (instance->skipTempLoop)
@@ -3047,6 +3226,11 @@ void BrewEngine::readLoop(void *arg)
 				instance->thermalRateCPerMinute = (currentTempC - first.second) * 60.0f / (float)elapsed;
 		}
 		instance->monitorSafety();
+		if (!instance->safetyTripLatched && instance->controlProbesHealthy())
+		{
+			instance->lastHealthyControlReadMs =
+				duration_cast<milliseconds>(now.time_since_epoch()).count();
+		}
 
 		// when controlrun is true we need to keep out data
 		if (instance->controlRun)
@@ -3099,6 +3283,43 @@ void BrewEngine::readLoop(void *arg)
 	vTaskDelete(NULL);
 }
 
+void BrewEngine::updateLevelSensor()
+{
+	if (!this->levelSensorEnabled)
+	{
+		return;
+	}
+
+	const bool present = (gpio_get_level(this->levelSensor_PIN) == 0) == this->levelSensorActiveLow;
+	const auto now = steady_clock::now();
+	if (present != this->levelSensorCandidate)
+	{
+		this->levelSensorCandidate = present;
+		this->levelSensorCandidateSince = now;
+		return;
+	}
+	if (!this->levelSensorDebounced &&
+		duration_cast<milliseconds>(now - this->levelSensorCandidateSince).count() >= 300)
+	{
+		this->levelSensorDebounced = true;
+		this->levelSensorLiquidPresent = this->levelSensorCandidate;
+		if (!this->levelSensorCandidate)
+		{
+			this->tripSafety("Low Liquid / Level Sensor Trip");
+		}
+		return;
+	}
+	if (this->levelSensorDebounced && this->levelSensorLiquidPresent != present &&
+		duration_cast<milliseconds>(now - this->levelSensorCandidateSince).count() >= 300)
+	{
+		this->levelSensorLiquidPresent = this->levelSensorCandidate;
+		if (!this->levelSensorCandidate)
+		{
+			this->tripSafety("Low Liquid / Level Sensor Trip");
+		}
+	}
+}
+
 bool BrewEngine::controlProbesHealthy() const
 {
 	bool foundControlProbe = false;
@@ -3115,6 +3336,18 @@ bool BrewEngine::controlProbesHealthy() const
 		}
 	}
 	return foundControlProbe;
+}
+
+bool BrewEngine::controlReadFresh() const
+{
+	const int64_t lastReadMs = this->lastHealthyControlReadMs.load();
+	if (lastReadMs <= 0)
+	{
+		return false;
+	}
+	const int64_t nowMs = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+	return nowMs >= lastReadMs &&
+		nowMs - lastReadMs <= (int64_t)this->sensorFaultTimeoutSec * 1000;
 }
 
 void BrewEngine::tripSafety(const string &reason)
@@ -3275,7 +3508,8 @@ void BrewEngine::updateHeaterDuty(int outputPercent)
 	{
 		return;
 	}
-	if (this->pumpRestInterlock || this->probeDifferentialInterlock)
+	if (this->pumpRestInterlock || this->probeDifferentialInterlock || !this->controlReadFresh() ||
+		(this->levelSensorEnabled && (!this->levelSensorDebounced || !this->levelSensorLiquidPresent)))
 	{
 		return;
 	}
@@ -3362,6 +3596,37 @@ void BrewEngine::updateHeaterDuty(int outputPercent)
 void BrewEngine::pidLoop(void *arg)
 {
 	BrewEngine *instance = (BrewEngine *)arg;
+	const esp_err_t watchdogAddError = esp_task_wdt_add(NULL);
+	if (watchdogAddError != ESP_OK)
+	{
+		ESP_LOGE(TAG, "Could not subscribe heater/PID task to watchdog: %s", esp_err_to_name(watchdogAddError));
+		instance->tripSafety("Control task watchdog subscription failed.");
+		vTaskDelete(NULL);
+		return;
+	}
+
+	auto feedWatchdog = [instance]() -> bool
+	{
+		if (!instance->controlProbesHealthy() || instance->safetyTripLatched ||
+			(instance->levelSensorEnabled &&
+				(!instance->levelSensorDebounced || !instance->levelSensorLiquidPresent)))
+		{
+			return false;
+		}
+		if (!instance->controlReadFresh())
+		{
+			instance->tripSafety("Control probe readings became stale.");
+			return false;
+		}
+		const esp_err_t error = esp_task_wdt_reset();
+		if (error != ESP_OK)
+		{
+			ESP_LOGE(TAG, "Could not feed heater/PID task watchdog: %s", esp_err_to_name(error));
+			instance->tripSafety("Control task watchdog reset failed.");
+			return false;
+		}
+		return true;
+	};
 
 	const auto isBoilProfileActive = [instance]()
 	{
@@ -3390,8 +3655,21 @@ void BrewEngine::pidLoop(void *arg)
 
 	while (instance->run && instance->controlRun)
 	{
-		if (instance->schedulePaused || instance->safetyTripLatched ||
-			instance->pumpRestInterlock || instance->probeDifferentialInterlock)
+		if (instance->safetyTripLatched)
+		{
+			instance->pidOutput = 0;
+			for (auto &heater : instance->heaters)
+			{
+				heater->burn = false;
+				heater->burnTime = 0;
+				gpio_set_level(heater->pinNr, instance->gpioLow);
+			}
+			break;
+		}
+		if (instance->schedulePaused ||
+			instance->pumpRestInterlock || instance->probeDifferentialInterlock ||
+			(instance->levelSensorEnabled &&
+				(!instance->levelSensorDebounced || !instance->levelSensorLiquidPresent)))
 		{
 			instance->pidOutput = 0;
 			for (auto &heater : instance->heaters)
@@ -3399,6 +3677,8 @@ void BrewEngine::pidLoop(void *arg)
 				heater->burn = false;
 				heater->burnTime = 0;
 			}
+			instance->updateHeaterDuty(0);
+			feedWatchdog();
 			vTaskDelay(pdMS_TO_TICKS(1000));
 			continue;
 		}
@@ -3496,6 +3776,10 @@ void BrewEngine::pidLoop(void *arg)
 					}
 				}
 			}
+			if (!feedWatchdog() && instance->safetyTripLatched)
+			{
+				break;
+			}
 
 			// when our target changes we also update our pid target
 			if (instance->resetPitTime)
@@ -3510,6 +3794,12 @@ void BrewEngine::pidLoop(void *arg)
 	}
 
 	instance->pidOutput = 0;
+	const esp_err_t watchdogDeleteError = esp_task_wdt_delete(NULL);
+	if (watchdogDeleteError != ESP_OK)
+	{
+		ESP_LOGE(TAG, "Could not unsubscribe heater/PID task from watchdog: %s",
+			esp_err_to_name(watchdogDeleteError));
+	}
 
 	vTaskDelete(NULL);
 }
@@ -3530,7 +3820,11 @@ void BrewEngine::outputLoop(void *arg)
 		for (auto const &heater : instance->heaters)
 		{
 			if (!instance->schedulePaused && !instance->safetyTripLatched &&
-				!instance->pumpRestInterlock && !instance->probeDifferentialInterlock && heater->burn)
+				!instance->pumpRestInterlock && !instance->probeDifferentialInterlock &&
+				instance->controlReadFresh() &&
+				(!instance->levelSensorEnabled ||
+					(instance->levelSensorDebounced && instance->levelSensorLiquidPresent)) &&
+				heater->burn)
 			{
 				ESP_LOGD(TAG, "Output %s: On", heater->name.c_str());
 				gpio_set_level(heater->pinNr, instance->gpioHigh);
@@ -3542,7 +3836,10 @@ void BrewEngine::outputLoop(void *arg)
 			}
 
 			if (instance->safetyTripLatched || instance->schedulePaused ||
-				instance->pumpRestInterlock || instance->probeDifferentialInterlock)
+				instance->pumpRestInterlock || instance->probeDifferentialInterlock ||
+				!instance->controlReadFresh() ||
+				(instance->levelSensorEnabled &&
+					(!instance->levelSensorDebounced || !instance->levelSensorLiquidPresent)))
 			{
 				heater->burn = false;
 				heater->burnTime = 0;
@@ -4421,7 +4718,10 @@ string BrewEngine::processCommand(const string &payLoad)
 					continue;
 				}
 				const bool outputInterlocked = this->schedulePaused || this->safetyTripLatched ||
-					this->pumpRestInterlock || this->probeDifferentialInterlock;
+					this->pumpRestInterlock || this->probeDifferentialInterlock ||
+					!this->controlReadFresh() ||
+					(this->levelSensorEnabled &&
+						(!this->levelSensorDebounced || !this->levelSensorLiquidPresent));
 				const bool heaterOn = heater->burn && !outputInterlocked;
 				const uint8_t duty = !outputInterlocked
 					? heater->burnTime
@@ -4452,6 +4752,10 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"pumpMode", this->stepPumpOverride.load() ? "step" : "manual"},
 			{"probeDifferentialInterlock", this->probeDifferentialInterlock.load()},
 			{"probeDifferentialLimitC", this->probeDifferentialLimitC},
+			{"levelSensorEnabled", this->levelSensorEnabled.load()},
+			{"levelSensorDebounced", this->levelSensorDebounced.load()},
+			{"levelSensorLiquidPresent", this->levelSensorLiquidPresent.load()},
+			{"levelSensorActiveLow", this->levelSensorActiveLow},
 			{"doughInPending", this->doughInPending.load()},
 			{"delayedStartArmed", this->delayedStartArmed.load()},
 			{"scheduledStartAt", this->delayedStartArmed.load()
@@ -4574,6 +4878,17 @@ string BrewEngine::processCommand(const string &payLoad)
 			message = "Acknowledge the safety trip before starting.";
 			success = false;
 		}
+		else if (!this->controlProbesHealthy() || !this->controlReadFresh())
+		{
+			message = "Heating is blocked until a control probe has a fresh valid reading.";
+			success = false;
+		}
+		else if (this->levelSensorEnabled &&
+			(!this->levelSensorDebounced || !this->levelSensorLiquidPresent))
+		{
+			message = "Heating is blocked until the liquid level sensor confirms liquid.";
+			success = false;
+		}
 		else if (data["selectedMashSchedule"].is_null())
 		{
 			this->selectedMashScheduleName.clear();
@@ -4654,6 +4969,12 @@ string BrewEngine::processCommand(const string &payLoad)
 		else if (!this->controlProbesHealthy())
 		{
 			message = "Acknowledge blocked: all selected control probes must be connected and valid.";
+			success = false;
+		}
+		else if (this->levelSensorEnabled &&
+			(!this->levelSensorDebounced || !this->levelSensorLiquidPresent))
+		{
+			message = "Acknowledge blocked: restore liquid and wait for the level sensor to stabilize.";
 			success = false;
 		}
 		else
@@ -5075,7 +5396,14 @@ string BrewEngine::processCommand(const string &payLoad)
 			{"probeDifferentialLimitC", this->probeDifferentialLimitC},
 			{"batchVolumeLitres", this->batchVolumeLitres},
 			{"timezone", this->timezone},
+			{"levelSensorPin", this->levelSensorConfiguredPin},
+			{"levelSensorActiveLow", this->levelSensorConfiguredActiveLow},
 		};
+		{
+			std::lock_guard<std::mutex> lock(this->brewfatherConfigMutex);
+			resultData["brewfatherUserId"] = this->brewfatherUserId;
+			resultData["brewfatherApiKey"] = this->brewfatherApiKey;
+		}
 		const auto notificationSettings = this->notificationPayload("", "");
 		resultData["notifyProvider"] = notificationSettings.provider;
 		resultData["ntfyServer"] = notificationSettings.ntfyServer;
@@ -5180,6 +5508,26 @@ httpd_handle_t BrewEngine::startWebserver(void)
 	notificationTestOptionsUri.method = HTTP_OPTIONS;
 	notificationTestOptionsUri.handler = this->notificationTestOptionsHandler;
 
+	httpd_uri_t brewfatherListUri = {};
+	brewfatherListUri.uri = "/api/brewfather/batches";
+	brewfatherListUri.method = HTTP_GET;
+	brewfatherListUri.handler = this->brewfatherGetHandler;
+
+	httpd_uri_t brewfatherBatchUri = {};
+	brewfatherBatchUri.uri = "/api/brewfather/batches/*";
+	brewfatherBatchUri.method = HTTP_GET;
+	brewfatherBatchUri.handler = this->brewfatherGetHandler;
+
+	httpd_uri_t brewfatherListOptionsUri = {};
+	brewfatherListOptionsUri.uri = "/api/brewfather/batches";
+	brewfatherListOptionsUri.method = HTTP_OPTIONS;
+	brewfatherListOptionsUri.handler = this->brewfatherOptionsHandler;
+
+	httpd_uri_t brewfatherBatchOptionsUri = {};
+	brewfatherBatchOptionsUri.uri = "/api/brewfather/batches/*";
+	brewfatherBatchOptionsUri.method = HTTP_OPTIONS;
+	brewfatherBatchOptionsUri.handler = this->brewfatherOptionsHandler;
+
 	httpd_uri_t otherUri;
 	otherUri.uri = "/*";
 	otherUri.method = HTTP_GET;
@@ -5189,6 +5537,7 @@ httpd_handle_t BrewEngine::startWebserver(void)
 	httpd_config_t config = HTTPD_DEFAULT_CONFIG();
 	// whiout this the esp crashed whitout a proper warning
 	config.stack_size = 20480;
+	config.max_uri_handlers = 16;
 	config.uri_match_fn = httpd_uri_match_wildcard;
 
 	// Start the httpd server
@@ -5199,16 +5548,205 @@ httpd_handle_t BrewEngine::startWebserver(void)
 		httpd_register_uri_handler(server, &indexUri);
 		httpd_register_uri_handler(server, &logoUri);
 		httpd_register_uri_handler(server, &manifestUri);
-		httpd_register_uri_handler(server, &otherUri);
 		httpd_register_uri_handler(server, &postUri);
 		httpd_register_uri_handler(server, &optionsUri);
 		httpd_register_uri_handler(server, &notificationTestUri);
 		httpd_register_uri_handler(server, &notificationTestOptionsUri);
+		httpd_register_uri_handler(server, &brewfatherListUri);
+		httpd_register_uri_handler(server, &brewfatherBatchUri);
+		httpd_register_uri_handler(server, &brewfatherListOptionsUri);
+		httpd_register_uri_handler(server, &brewfatherBatchOptionsUri);
+		httpd_register_uri_handler(server, &otherUri);
 		return server;
 	}
 
 	ESP_LOGI(TAG, "Error starting server!");
 	return NULL;
+}
+
+esp_err_t BrewEngine::brewfatherOptionsHandler(httpd_req_t *req)
+{
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "GET, OPTIONS");
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type");
+	httpd_resp_send(req, NULL, 0);
+	return ESP_OK;
+}
+
+esp_err_t BrewEngine::brewfatherGetHandler(httpd_req_t *req)
+{
+	httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+	httpd_resp_set_type(req, "application/json");
+
+	string userId;
+	string apiKey;
+	{
+		std::lock_guard<std::mutex> lock(mainInstance->brewfatherConfigMutex);
+		userId = mainInstance->brewfatherUserId;
+		apiKey = mainInstance->brewfatherApiKey;
+	}
+	if (userId.empty() || apiKey.empty())
+	{
+		httpd_resp_set_status(req, "400 Bad Request");
+		httpd_resp_sendstr(req, R"({"error":"Configure the Brewfather User ID and API Key in System Settings."})");
+		return ESP_OK;
+	}
+
+	const string uri(req->uri);
+	const string basePath = "/api/brewfather/batches";
+	string remoteUrl;
+	if (uri.compare(0, basePath.size(), basePath) != 0)
+	{
+		httpd_resp_set_status(req, "404 Not Found");
+		httpd_resp_sendstr(req, R"({"error":"Unknown Brewfather endpoint."})");
+		return ESP_OK;
+	}
+
+	const size_t pathEnd = uri.find('?');
+	const string path = uri.substr(0, pathEnd);
+	if (path == basePath)
+	{
+		string status = "Planning";
+		char query[64] = {};
+		if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK)
+		{
+			char requestedStatus[24] = {};
+			if (httpd_query_key_value(query, "status", requestedStatus, sizeof(requestedStatus)) == ESP_OK)
+			{
+				status = requestedStatus;
+			}
+		}
+		if (status != "Planning" && status != "Brewing")
+		{
+			httpd_resp_set_status(req, "400 Bad Request");
+			httpd_resp_sendstr(req, R"({"error":"Status must be Planning or Brewing."})");
+			return ESP_OK;
+		}
+		remoteUrl = "https://api.brewfather.app/v2/batches?status=" + status + "&limit=20";
+	}
+	else
+	{
+		if (path.compare(0, basePath.size() + 1, basePath + "/") != 0)
+		{
+			httpd_resp_set_status(req, "404 Not Found");
+			httpd_resp_sendstr(req, R"({"error":"Unknown Brewfather endpoint."})");
+			return ESP_OK;
+		}
+		const string batchId = path.substr(basePath.size() + 1);
+		if (batchId.empty() || batchId.size() > 80 ||
+			batchId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != string::npos)
+		{
+			httpd_resp_set_status(req, "400 Bad Request");
+			httpd_resp_sendstr(req, R"({"error":"Invalid Brewfather batch ID."})");
+			return ESP_OK;
+		}
+		remoteUrl = "https://api.brewfather.app/v2/batches/" + batchId;
+	}
+
+	esp_http_client_config_t clientConfig = {};
+	clientConfig.url = remoteUrl.c_str();
+	clientConfig.crt_bundle_attach = esp_crt_bundle_attach;
+	clientConfig.timeout_ms = 20000;
+	esp_http_client_handle_t client = esp_http_client_init(&clientConfig);
+	if (client == NULL)
+	{
+		httpd_resp_set_status(req, "502 Bad Gateway");
+		httpd_resp_sendstr(req, R"({"error":"Could not initialize the Brewfather HTTPS client."})");
+		return ESP_OK;
+	}
+
+	const string credentials = userId + ":" + apiKey;
+	unsigned char encodedCredentials[520] = {};
+	size_t encodedLength = 0;
+	const int encodeError = mbedtls_base64_encode(
+		encodedCredentials,
+		sizeof(encodedCredentials) - 1,
+		&encodedLength,
+		(const unsigned char *)credentials.data(),
+		credentials.size());
+	if (encodeError != 0)
+	{
+		esp_http_client_cleanup(client);
+		httpd_resp_set_status(req, "500 Internal Server Error");
+		httpd_resp_sendstr(req, R"({"error":"Could not prepare Brewfather authentication."})");
+		return ESP_OK;
+	}
+	const string authorization = "Basic " + string((const char *)encodedCredentials, encodedLength);
+	const esp_err_t headerError = esp_http_client_set_header(client, "Authorization", authorization.c_str());
+	if (headerError != ESP_OK)
+	{
+		esp_http_client_cleanup(client);
+		httpd_resp_set_status(req, "500 Internal Server Error");
+		httpd_resp_sendstr(req, R"({"error":"Could not set Brewfather authentication header."})");
+		return ESP_OK;
+	}
+
+	esp_err_t error = esp_http_client_open(client, 0);
+	if (error != ESP_OK)
+	{
+		ESP_LOGE(TAG, "Could not open Brewfather HTTPS request: %s", esp_err_to_name(error));
+		esp_http_client_cleanup(client);
+		httpd_resp_set_status(req, "502 Bad Gateway");
+		httpd_resp_sendstr(req, R"({"error":"Could not connect to the Brewfather API."})");
+		return ESP_OK;
+	}
+	if (error == ESP_OK)
+	{
+		const int64_t responseLength = esp_http_client_fetch_headers(client);
+		const int statusCode = esp_http_client_get_status_code(client);
+		if (responseLength < 0 && statusCode == 0)
+		{
+			httpd_resp_set_status(req, "502 Bad Gateway");
+			httpd_resp_sendstr(req, R"({"error":"Could not read the Brewfather API response headers."})");
+			esp_http_client_close(client);
+			esp_http_client_cleanup(client);
+			return ESP_OK;
+		}
+		else if (statusCode < 200 || statusCode >= 300)
+		{
+			httpd_resp_set_status(req, statusCode == 401 || statusCode == 403
+				? "502 Bad Gateway"
+				: statusCode == 429 ? "503 Service Unavailable" : "502 Bad Gateway");
+			httpd_resp_sendstr(req, statusCode == 401 || statusCode == 403
+				? R"({"error":"Brewfather rejected the credentials or batches.read API scope."})"
+				: statusCode == 429
+					? R"({"error":"Brewfather API rate limit reached. Try again later."})"
+					: R"({"error":"Brewfather API request failed."})");
+			esp_http_client_close(client);
+			esp_http_client_cleanup(client);
+			return ESP_OK;
+		}
+
+		if (error == ESP_OK)
+		{
+			char buffer[1024];
+			int bytesRead = 0;
+			while ((bytesRead = esp_http_client_read(client, buffer, sizeof(buffer))) > 0)
+			{
+				if (httpd_resp_send_chunk(req, buffer, bytesRead) != ESP_OK)
+				{
+					error = ESP_FAIL;
+					break;
+				}
+			}
+			if (bytesRead < 0 || !esp_http_client_is_complete_data_received(client))
+			{
+				error = ESP_FAIL;
+			}
+			if (error == ESP_OK)
+			{
+				error = httpd_resp_send_chunk(req, NULL, 0);
+			}
+		}
+	}
+	esp_http_client_close(client);
+	esp_http_client_cleanup(client);
+	if (error != ESP_OK)
+	{
+		ESP_LOGE(TAG, "Brewfather proxy request failed: %s", esp_err_to_name(error));
+		return ESP_FAIL;
+	}
+	return ESP_OK;
 }
 
 void BrewEngine::logRemote(const string &message)

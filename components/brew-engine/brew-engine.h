@@ -19,6 +19,7 @@
 #include "esp_lcd_panel_io.h"
 
 #include <atomic>
+#include <cstdint>
 #include <iostream>
 #include <string>
 #include <sstream>
@@ -91,6 +92,7 @@ private:
     static void pidAutoTuneLoop(void *arg);
     static void sendNotificationTask(void *arg);
     static esp_err_t notificationTestHandler(httpd_req_t *req);
+    static esp_err_t brewfatherGetHandler(httpd_req_t *req);
 
     struct NotificationPayload
     {
@@ -122,6 +124,7 @@ private:
     esp_err_t displayWriteByte(uint8_t value, bool data);
     esp_err_t displayWriteLine(uint8_t row, const char *text);
     void readSystemSettings();
+    void updateLevelSensor();
     void queueNotification(const string &title, const string &message, NotificationEvent event);
     NotificationPayload notificationPayload(const string &title, const string &message) const;
     static bool deliverNotification(const NotificationPayload &payload, string &result);
@@ -133,6 +136,7 @@ private:
     string saveSystemSettingsJson(const json &config);
     void tripSafety(const string &reason);
     bool controlProbesHealthy() const;
+    bool controlReadFresh() const;
     void monitorSafety();
     void updateHeaterDuty(int outputPercent);
     void addDefaultMash();
@@ -172,6 +176,7 @@ private:
     static esp_err_t apiPostHandler(httpd_req_t *req);
     static esp_err_t apiOptionsHandler(httpd_req_t *req);
     static esp_err_t notificationTestOptionsHandler(httpd_req_t *req);
+    static esp_err_t brewfatherOptionsHandler(httpd_req_t *req);
 
     // small helpers
     static string to_iso_8601(std::chrono::time_point<std::chrono::system_clock> t);
@@ -222,6 +227,19 @@ private:
     float probeDifferentialLimitC = 3.5f;
     float batchVolumeLitres = 40.0f;
     string timezone = "AEST-10";
+    string brewfatherUserId;
+    string brewfatherApiKey;
+    mutable std::mutex brewfatherConfigMutex;
+    gpio_num_t levelSensor_PIN = GPIO_NUM_0;
+    bool levelSensorActiveLow = true;
+    uint8_t levelSensorConfiguredPin = 0;
+    bool levelSensorConfiguredActiveLow = true;
+    std::atomic<bool> levelSensorEnabled{false};
+    std::atomic<bool> levelSensorLiquidPresent{true};
+    std::atomic<bool> levelSensorDebounced{false};
+    bool levelSensorCandidate = false;
+    steady_clock::time_point levelSensorCandidateSince;
+    bool safeOutputsPrepared = false;
     string notifyProvider = "ntfy";
     string ntfyServer = "https://ntfy.sh";
     string ntfyTopic;
@@ -246,6 +264,7 @@ private:
 
     bool inOverTime = false; // when a step time isn't reached we go in overtime, we need this to know that we need recalcualtion
     std::atomic<bool> safetyTripLatched{false};
+    std::atomic<int64_t> lastHealthyControlReadMs{0};
     std::atomic<bool> boilSecondElementEnabled{false};
     string safetyTripReason;
     TaskHandle_t safetyAlarmTaskHandle = NULL;
@@ -364,6 +383,7 @@ private:
 public:
     BrewEngine(SettingsManager *settingsManager); // constructor
     void setLocalIpAddress(const string &ipAddress) { this->localIpAddress = ipAddress; } // constructor
+    void PrepareSafeOutputs();
     void Init();
 
     string Hostname;

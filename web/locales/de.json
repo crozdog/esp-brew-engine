@@ -12,7 +12,7 @@
   "configurationBackup": {
     "title": "Konfigurationssicherung und Wiederherstellung",
     "description": "Gespeicherte Zeitpläne (einschließlich zeitgesteuerter Kochzugaben), PID-, Heizungs-, Temperatursensor-, WLAN-, System- und Browser-Einstellungen exportieren oder wiederherstellen. Sensoreinstellungen werden anhand der Hardware-ID zugeordnet.",
-    "credentials_warning": "Sicherungsdateien enthalten WLAN-Zugangsdaten und MQTT-Verbindungsdetails. Bewahren Sie sie sicher auf.",
+    "credentials_warning": "Sicherungsdateien enthalten WLAN-, MQTT-, Benachrichtigungs- und Brewfather-API-Zugangsdaten. Bewahren Sie sie sicher auf.",
     "download": "Sicherung herunterladen",
     "choose_file": "Sicherungsdatei auswählen",
     "restore": "Konfiguration wiederherstellen",
@@ -70,6 +70,8 @@
     "probe_differential": "Temperaturdifferenz der Sonden",
     "probe_differential_hold": "Die Sondendifferenz ist zu groß; die Heizung pausiert, bis sich die Messwerte angeglichen haben.",
     "pump_rest_hold": "Die Pausenphase der Intervallpumpe ist aktiv; die Heizung ist zum Schutz vor Überhitzung gesperrt.",
+    "level_sensor_dry": "Der Füllstandssensor bestätigt keine Flüssigkeit. Die Heizung ist gesperrt; Flüssigkeit wiederherstellen und Sicherheitsabschaltung quittieren.",
+    "level_sensor_wet": "Füllstandssensor: Flüssigkeit vorhanden.",
     "heating_elements": "Heizelemente",
     "element_status": "Status",
     "element_on": "EIN",
@@ -210,7 +212,12 @@
     "invalid_xml": "Die ausgewählte BeerXML-Datei konnte nicht verarbeitet werden.",
     "import_first": "Bitte zuerst Bier importieren!",
     "no_file_choosen": "Keine Datei ausgewählt",
-    "file_read_failed": "Die ausgewählte Rezeptdatei konnte nicht gelesen werden."
+    "file_read_failed": "Die ausgewählte Rezeptdatei konnte nicht gelesen werden.",
+    "fetch_brewfather": "Von Brewfather abrufen",
+    "brewfather_fetch_failed": "Brewfather-Chargen konnten nicht abgerufen werden.",
+    "brewfather_invalid_response": "Brewfather hat eine ungültige Chargenliste zurückgegeben.",
+    "brewfather_invalid_batch": "Die ausgewählte Brewfather-Charge hat keine gültige ID.",
+    "brewfather_no_batches": "Keine geplanten oder laufenden Chargen gefunden."
   },
   "notificationEditor": {
     "name": "Name",
@@ -263,6 +270,14 @@
   },
   "systemSettings": {
     "brew_timing": "Brauzeiten und Sondenüberwachung",
+    "brewfather_title": "Brewfather-API",
+    "brewfather_user_id": "Brewfather-Benutzer-ID",
+    "brewfather_api_key": "Brewfather-API-Schlüssel",
+    "level_sensor_pin": "Füllstandssensor-GPIO (0 deaktiviert)",
+    "level_sensor_polarity": "Signalpolarität für Flüssigkeit erkannt",
+    "level_active_low": "Aktiv-Low (LOW = Flüssigkeit erkannt)",
+    "level_active_high": "Aktiv-High (HIGH = Flüssigkeit erkannt)",
+    "level_sensor_restart_notice": "Änderungen an GPIO oder Polarität des Füllstandssensors werden nach einem Neustart des Controllers wirksam.",
     "push_notifications": "Push-Benachrichtigungen",
     "notify_provider": "Benachrichtigungsanbieter",
     "notify_provider_none": "Keine / Deaktiviert",
